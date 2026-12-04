@@ -1,0 +1,87 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod app;
+#[cfg(test)]
+#[path = "../vendor/eframe/src/native/frame_deadline.rs"]
+mod frame_deadline;
+mod graphics;
+mod hardware;
+mod keyboard;
+mod macros;
+mod model;
+mod service;
+mod storage;
+mod wave_launch;
+mod windows;
+fn window_icon() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!("../assets/emerald.png"))
+        .expect("compiled Emerald icon")
+}
+fn main() -> eframe::Result {
+    if std::env::args().any(|v| v == "--inspect") {
+        match hardware::discover() {
+            Ok(all) => {
+                for d in all {
+                    println!(
+                        "{} ({:04X}, {}) {:?} {}\n  {:?}",
+                        d.name,
+                        d.pid,
+                        d.connection,
+                        d.effects,
+                        d.note,
+                        hardware::read(&d)
+                    );
+                }
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
+    let instance = if std::env::var_os("EMERALD_SNAPSHOT").is_some() {
+        None
+    } else {
+        match windows::tray::Instance::claim()
+            .map_err(|error| eframe::Error::AppCreation(error.into()))?
+        {
+            Some(instance) => Some(instance),
+            None => return Ok(()),
+        }
+    };
+    let viewport = egui::ViewportBuilder::default()
+        .with_inner_size(
+            if instance.is_none() && std::env::args().any(|a| a == "--compact") {
+                [900., 638.]
+            } else {
+                [1280., 800.]
+            },
+        )
+        .with_min_inner_size([900., 638.])
+        .with_decorations(false)
+        // Winit enables Win32 desktop alpha for the final corner cutouts.
+        .with_transparent(true)
+        .with_resizable(true)
+        .with_icon(window_icon());
+    let mut tray = None;
+    let result = eframe::run_native(
+        "Emerald",
+        eframe::NativeOptions {
+            viewport,
+            // The transparent desktop window is composited by Windows.
+            // Pace UI draws with the event timer instead of a second GL wait.
+            vsync: false,
+            centered: true,
+            ..Default::default()
+        },
+        Box::new(|cc| {
+            // Let winit initialize process DPI awareness before creating the tray window.
+            if instance.is_some() {
+                tray = Some(windows::tray::Tray::attach(cc)?);
+            }
+            Ok(Box::new(app::App::new(cc)))
+        }),
+    );
+    drop(tray);
+    result
+}

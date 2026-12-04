@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="8 16 32 32" width="512" height="512"
+     fill="none" stroke="white" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Adapted from https://icosvg.com/icon/icosvg-headphone-stand (CC0-1.0).
+       Bare stand, shallower cradle and a three-port hub. -->
+  <path d="M24 39V20 M15 22.25c0-3 18-3 18 0"/>
+  <rect x="12" y="39" width="24" height="5.5" rx="2"/>
+  <path d="M16.5 41.75h2.5 M22.75 41.75h2.5 M29 41.75h2.5" stroke-width="1.15"/>
+</svg>

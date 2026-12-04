@@ -1,0 +1,729 @@
+use super::{
+    engine::{Action, Engine},
+    *,
+};
+use std::{
+    cell::RefCell,
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    ptr::{null, null_mut},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU8, Ordering::Relaxed},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::{
+    Foundation::{LPARAM, LRESULT, WAIT_FAILED, WAIT_OBJECT_0, WPARAM},
+    System::{
+        LibraryLoader::GetModuleHandleW,
+        Threading::{CreateEventW, SetEvent},
+    },
+    UI::{
+        Input::{
+            GetRawInputDeviceInfoW, GetRawInputDeviceList, RAWINPUTDEVICELIST, RIDI_DEVICENAME,
+            RIM_TYPEKEYBOARD,
+        },
+        Shell::{
+            QUNS_BUSY, QUNS_NOT_PRESENT, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
+        },
+        WindowsAndMessaging::*,
+    },
+};
+
+const OFF: u8 = 0;
+const EMPTY: u8 = 1;
+const WAITING: u8 = 2;
+const RELEASE: u8 = 3;
+const ACTIVE: u8 = 4;
+const LOCKED: u8 = 5;
+const FAULT: u8 = 6;
+const EMERGENCY: u8 = 7;
+const SEND_FAILED: u8 = 8;
+const INVALID: u8 = 9;
+
+#[derive(Default)]
+pub struct Runtime {
+    worker: Option<Worker>,
+    idle: u8,
+}
+
+impl Runtime {
+    /// An emergency or a Windows failure disarms the applied configuration.
+    /// Callers must only re-arm it after an explicit user action.
+    pub fn update(&mut self, config: &mut Config, connected: bool) {
+        if let Some(worker) = &self.worker {
+            let shared = worker.shared.clone();
+            if connected
+                && worker.config == *config
+                && shared.state.load(Relaxed) < FAULT
+                && !worker.thread.as_ref().is_some_and(JoinHandle::is_finished)
+            {
+                return;
+            }
+            // Join the old hook and release its outputs before starting another.
+            self.worker = None;
+            self.idle = shared.state.load(Relaxed);
+            if self.idle >= FAULT {
+                config.enabled = false;
+            }
+        }
+        if !config.enabled {
+            if self.idle < FAULT {
+                self.idle = OFF;
+            }
+        } else if !connected {
+            self.idle = WAITING;
+        } else if !config.has_rules() {
+            self.idle = EMPTY;
+        } else if config.validate().is_err() {
+            self.idle = INVALID;
+            config.enabled = false;
+        } else if let Some(worker) = Worker::start(config) {
+            self.worker = Some(worker);
+        } else {
+            self.idle = FAULT;
+            config.enabled = false;
+        }
+    }
+
+    fn state(&self) -> u8 {
+        self.worker
+            .as_ref()
+            .map_or(self.idle, |w| w.shared.state.load(Relaxed))
+    }
+
+    pub fn active(&self) -> bool {
+        self.state() == ACTIVE
+    }
+
+    pub fn status(&self) -> &'static str {
+        match self.state() {
+            OFF => "Keyboard controls are off",
+            EMPTY => "No keyboard rules enabled",
+            WAITING => "Waiting for BlackWidow Elite",
+            RELEASE => "Release held keys to start",
+            ACTIVE => {
+                if let Some(w) = &self.worker
+                    && w.config.gaming == GamingMode::GameOnly
+                {
+                    if w.shared.gaming.load(Relaxed) {
+                        "Active on all keyboards · Gaming Mode on"
+                    } else {
+                        "Active on all keyboards · Gaming Mode on standby"
+                    }
+                } else {
+                    "Active on all keyboards"
+                }
+            }
+            LOCKED => "Paused while Windows is locked or idle",
+            EMERGENCY => "Stopped with Ctrl+Shift+Esc",
+            SEND_FAILED => "Windows rejected a key event. Controls stopped.",
+            INVALID => "Check the key assignments and Snap Tap pairs",
+            _ => "Windows keyboard controls could not run",
+        }
+    }
+}
+
+struct Shared {
+    state: AtomicU8,
+    gaming: AtomicBool,
+    stop: AtomicBool,
+    wake: OwnedHandle,
+}
+
+struct Worker {
+    shared: Arc<Shared>,
+    config: Config,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Worker {
+    fn start(config: &Config) -> Option<Self> {
+        let wake = unsafe { CreateEventW(null(), 0, 0, null()) };
+        if wake.is_null() {
+            return None;
+        }
+        let shared = Arc::new(Shared {
+            state: AtomicU8::new(WAITING),
+            gaming: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+            wake: unsafe { OwnedHandle::from_raw_handle(wake) },
+        });
+        let state = shared.clone();
+        let rules = config.clone();
+        let thread = thread::Builder::new()
+            .name("Keyboard monitor".into())
+            .spawn(move || monitor(&rules, &state))
+            .ok()?;
+        Some(Self {
+            shared,
+            config: config.clone(),
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Relaxed);
+        if let Some(thread) = self.thread.take() {
+            thread.thread().unpark();
+            if thread.join().is_err() {
+                self.shared.state.store(FAULT, Relaxed);
+            }
+        }
+    }
+}
+
+// Device enumeration and Shell queries never run on the hook thread. Poll
+// independently of the UI so unplugging also pauses controls in the tray.
+fn monitor(config: &Config, shared: &Arc<Shared>) {
+    let mut hook = None;
+    let mut next_scan = Instant::now();
+    let mut present = false;
+    while !shared.stop.load(Relaxed) && shared.state.load(Relaxed) < FAULT {
+        if Instant::now() >= next_scan {
+            present = elite_present();
+            next_scan = Instant::now() + Duration::from_secs(2);
+        }
+        let mut shell = 0;
+        if present && unsafe { SHQueryUserNotificationState(&mut shell) } < 0 {
+            shell = 0;
+        }
+        let gaming = present
+            && gaming_active(config, shell, || {
+                crate::windows::games::foreground_matches(&config.games)
+            });
+        shared.gaming.store(gaming, Relaxed);
+        if !present || shell == QUNS_NOT_PRESENT {
+            hook = None;
+            if shared.state.load(Relaxed) >= FAULT {
+                break;
+            }
+            shared
+                .state
+                .store(if present { LOCKED } else { WAITING }, Relaxed);
+        } else if hook.is_none() {
+            let engine = Engine::new(config);
+            // Never take over a key already held when rules change. Probe
+            // only the keys in the rules and emergency shortcut, before arming.
+            if keys_held(&engine) {
+                shared.state.store(RELEASE, Relaxed);
+            } else {
+                let state = shared.clone();
+                match thread::Builder::new()
+                    .name("Keyboard controls".into())
+                    .spawn(move || listen(engine, state))
+                {
+                    Ok(thread) => hook = Some(HookThread(shared.clone(), Some(thread))),
+                    Err(_) => {
+                        shared.state.store(FAULT, Relaxed);
+                        break;
+                    }
+                }
+            }
+        } else if hook
+            .as_ref()
+            .is_some_and(|h| h.1.as_ref().is_some_and(JoinHandle::is_finished))
+        {
+            break;
+        }
+        thread::park_timeout(Duration::from_millis(250));
+    }
+}
+
+fn gaming_active(config: &Config, shell: i32, selected_game: impl FnOnce() -> bool) -> bool {
+    match config.gaming {
+        GamingMode::Off => false,
+        GamingMode::Always => true,
+        GamingMode::GameOnly if !config.games.is_empty() => selected_game(),
+        GamingMode::GameOnly => matches!(shell, QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN),
+    }
+}
+
+struct HookThread(Arc<Shared>, Option<JoinHandle<()>>);
+
+impl Drop for HookThread {
+    fn drop(&mut self) {
+        if let Some(thread) = self.1.take() {
+            unsafe { SetEvent(self.0.wake.as_raw_handle()) };
+            if thread.join().is_err() {
+                self.0.state.store(FAULT, Relaxed);
+            }
+        }
+    }
+}
+
+fn elite_path(path: &str) -> bool {
+    path.split('#').nth(1).is_some_and(|id| {
+        let mut parts = id.split('&');
+        parts
+            .next()
+            .is_some_and(|s| s.eq_ignore_ascii_case("VID_1532"))
+            && parts
+                .next()
+                .is_some_and(|s| s.eq_ignore_ascii_case("PID_0228"))
+    })
+}
+
+fn elite_present() -> bool {
+    let mut count = 0;
+    let size = size_of::<RAWINPUTDEVICELIST>() as u32;
+    if unsafe { GetRawInputDeviceList(null_mut(), &mut count, size) } != 0 || count > 4096 {
+        return false;
+    }
+    let mut devices = vec![RAWINPUTDEVICELIST::default(); count as usize];
+    let found = unsafe { GetRawInputDeviceList(devices.as_mut_ptr(), &mut count, size) };
+    let Some(devices) = devices.get(..found as usize) else {
+        return false;
+    };
+    devices
+        .iter()
+        .filter(|dev| dev.dwType == RIM_TYPEKEYBOARD)
+        .any(|dev| {
+            let mut name = [0u16; 512];
+            let mut len = name.len() as u32;
+            let result = unsafe {
+                GetRawInputDeviceInfoW(
+                    dev.hDevice,
+                    RIDI_DEVICENAME,
+                    name.as_mut_ptr().cast(),
+                    &mut len,
+                )
+            };
+            result != u32::MAX && elite_path(&String::from_utf16_lossy(&name))
+        })
+}
+
+struct Session {
+    shared: Arc<Shared>,
+    engine: Engine,
+    codes: Codes,
+    // Keep key-up paired with key-down across layout/Num Lock changes.
+    // Only scan codes for currently held, watched keys have entries.
+    source: [u16; 512],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Code {
+    vk: u16,
+    scan: u16,
+}
+
+struct Codes {
+    // While a key is held, its native VK/scan can differ from its configured
+    // identity (e.g. keypad 4 sends Left with Num Lock off). Use the original
+    // for all repeats, Snap Tap transitions and releases from any owner.
+    mapped: [Code; COUNT],
+    native: [Option<Code>; COUNT],
+}
+
+impl Codes {
+    fn code(&self, key: usize) -> Code {
+        self.native[key].unwrap_or(self.mapped[key])
+    }
+
+    fn route(
+        &mut self,
+        engine: &mut Engine,
+        key: usize,
+        down: bool,
+        code: Code,
+        gaming: bool,
+        alt: bool,
+    ) -> Action {
+        if !engine.watched[key] {
+            return Action::Pass;
+        }
+        let held = engine.owned(key);
+        let action = engine.event(key, down, gaming, alt);
+        if down && !held && engine.owned(key) {
+            self.native[key] = Some(code);
+        }
+        if action == Action::Pass && held && self.code(key) != code {
+            if down {
+                return Action::Send { up: 0, down: key };
+            }
+            if !engine.owned(key) {
+                engine.release_due[key] = true;
+                return Action::Send { up: key, down: 0 };
+            }
+        }
+        action
+    }
+
+    fn retire(&mut self, engine: &Engine, key: usize) {
+        if !engine.owned(key) && !engine.release_due[key] {
+            self.native[key] = None;
+        }
+    }
+}
+
+thread_local! {
+    static CURRENT: RefCell<Option<Session>> = const { RefCell::new(None) };
+}
+
+fn vk(key: usize) -> u16 {
+    if key == NUM_ENTER as usize {
+        VK_RETURN
+    } else {
+        key as u16
+    }
+}
+
+fn input(code: Code, up: bool) -> INPUT {
+    let mut flags = if up { KEYEVENTF_KEYUP } else { 0 };
+    if code.scan >> 8 == 0xe0 {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: code.vk,
+                wScan: code.scan & 0xff,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    }
+}
+
+fn keys_held(engine: &Engine) -> bool {
+    const NUMPAD_NAV: [u16; 10] = [
+        VK_INSERT, VK_END, VK_DOWN, VK_NEXT, VK_LEFT, VK_CLEAR, VK_RIGHT, VK_HOME, VK_UP, VK_PRIOR,
+    ];
+    let held = |vk: u16| unsafe { GetAsyncKeyState(vk as i32) < 0 };
+    (1..COUNT).any(|key| {
+        engine.watched[key]
+            && (held(vk(key))
+                || match key as u16 {
+                    VK_NUMPAD0..=VK_NUMPAD9 => held(NUMPAD_NAV[key - VK_NUMPAD0 as usize]),
+                    VK_DECIMAL => held(VK_DELETE),
+                    _ => false,
+                })
+    })
+}
+
+fn send(batch: &[INPUT]) -> usize {
+    unsafe {
+        SendInput(
+            batch.len() as u32,
+            batch.as_ptr(),
+            size_of::<INPUT>() as i32,
+        ) as usize
+    }
+}
+
+fn source_key(vk: u16, extended: bool, scan: u32) -> u16 {
+    if extended && vk == VK_RETURN {
+        return NUM_ENTER;
+    }
+    // Num Lock off: keypad navigation shares VKs with the arrow cluster.
+    if !extended && matches!(vk, VK_INSERT | VK_DELETE | VK_CLEAR | VK_PRIOR..=VK_DOWN) {
+        return match scan {
+            0x47..=0x49 => VK_NUMPAD7 + (scan - 0x47) as u16,
+            0x4b..=0x4d => VK_NUMPAD4 + (scan - 0x4b) as u16,
+            0x4f..=0x51 => VK_NUMPAD1 + (scan - 0x4f) as u16,
+            0x52 => VK_NUMPAD0,
+            0x53 => VK_DECIMAL,
+            _ => vk,
+        };
+    }
+    vk
+}
+
+impl Session {
+    fn suppress(&mut self, event: &KBDLLHOOKSTRUCT) -> bool {
+        if self.shared.state.load(Relaxed) != ACTIVE || self.shared.stop.load(Relaxed) {
+            return false;
+        }
+        let down = event.flags & LLKHF_UP == 0;
+        let extended = event.flags & LLKHF_EXTENDED != 0;
+        let mut key = source_key(event.vkCode as u16, extended, event.scanCode);
+        if (1..=255).contains(&event.scanCode) {
+            let entry = &mut self.source[event.scanCode as usize + usize::from(extended) * 256];
+            if *entry != 0 {
+                key = *entry;
+            }
+            if self.engine.watched[key as usize] {
+                *entry = if down { key } else { 0 };
+            }
+        }
+        let key = key as usize;
+        let code = Code {
+            vk: event.vkCode as u16,
+            scan: (event.scanCode as u16 & 0xff) | if extended { 0xe000 } else { 0 },
+        };
+        let target = self.engine.target(key);
+        let action = self.codes.route(
+            &mut self.engine,
+            key,
+            down,
+            code,
+            self.shared.gaming.load(Relaxed),
+            event.flags & LLKHF_ALTDOWN != 0,
+        );
+        if !down && !matches!(action, Action::Send { .. }) {
+            self.codes.retire(&self.engine, target);
+        }
+        match action {
+            Action::Pass => false,
+            Action::Block => true,
+            Action::Stop => {
+                self.shared.state.store(EMERGENCY, Relaxed);
+                unsafe { SetEvent(self.shared.wake.as_raw_handle()) };
+                false
+            }
+            Action::Send { up, down } => {
+                let batch = [
+                    input(self.codes.code(up), true),
+                    input(self.codes.code(down), false),
+                ];
+                let batch = &batch[usize::from(up == 0)..1 + usize::from(down != 0)];
+                let sent = send(batch);
+                self.engine.accepted(up, down, sent);
+                self.codes.retire(&self.engine, up);
+                if sent != batch.len() {
+                    self.shared.state.store(SEND_FAILED, Relaxed);
+                    unsafe { SetEvent(self.shared.wake.as_raw_handle()) };
+                    return false;
+                }
+                true
+            }
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let batch: Vec<_> = (1..COUNT)
+            .filter(|&key| self.engine.release_due[key])
+            .map(|key| input(self.codes.code(key), true))
+            .collect();
+        if !batch.is_empty() {
+            let sent = send(&batch);
+            if sent < batch.len() && send(&batch[sent..]) != batch.len() - sent {
+                self.shared.state.store(SEND_FAILED, Relaxed);
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn callback(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 && l != 0 {
+        // Windows owns this structure for the duration of HC_ACTION.
+        let event = unsafe { &*(l as *const KBDLLHOOKSTRUCT) };
+        // SendInput may re-enter the hook. Ignore all software injections,
+        // including Emerald macros, before accessing thread-local state.
+        if physical(event)
+            && CURRENT.with(|cell| {
+                cell.try_borrow_mut()
+                    .is_ok_and(|mut current| current.as_mut().is_some_and(|s| s.suppress(event)))
+            })
+        {
+            return 1;
+        }
+    }
+    unsafe { CallNextHookEx(null_mut(), code, w, l) }
+}
+
+fn physical(event: &KBDLLHOOKSTRUCT) -> bool {
+    event.flags & (LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED) == 0
+        && (1..=254).contains(&event.vkCode)
+}
+
+fn listen(engine: Engine, shared: Arc<Shared>) {
+    let mapped = std::array::from_fn(|key| {
+        let scan = if key == NUM_ENTER as usize {
+            0xe01c
+        } else if engine.watched[key] {
+            unsafe { MapVirtualKeyW(vk(key) as u32, MAPVK_VK_TO_VSC_EX) as u16 }
+        } else {
+            0
+        };
+        Code { vk: vk(key), scan }
+    });
+    let mut msg = MSG::default();
+    unsafe { PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE) };
+    let hook =
+        unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(callback), GetModuleHandleW(null()), 0) };
+    if hook.is_null() {
+        shared.state.store(FAULT, Relaxed);
+        return;
+    }
+    CURRENT.with(|cell| {
+        *cell.borrow_mut() = Some(Session {
+            shared: shared.clone(),
+            engine,
+            codes: Codes {
+                mapped,
+                native: [None; COUNT],
+            },
+            source: [0; 512],
+        })
+    });
+    shared.state.store(RELEASE, Relaxed);
+    loop {
+        let mut timeout = u32::MAX;
+        if shared.state.load(Relaxed) == RELEASE {
+            // Cover the gap between the initial probe and hook installation.
+            if CURRENT.with(|c| c.borrow().as_ref().is_some_and(|s| keys_held(&s.engine))) {
+                timeout = 250;
+            } else {
+                shared.state.store(ACTIVE, Relaxed);
+            }
+        }
+        let result = unsafe {
+            MsgWaitForMultipleObjectsEx(
+                1,
+                &shared.wake.as_raw_handle(),
+                timeout,
+                QS_ALLINPUT,
+                MWMO_INPUTAVAILABLE,
+            )
+        };
+        if result == WAIT_OBJECT_0 {
+            break;
+        }
+        if result == WAIT_FAILED {
+            shared.state.store(FAULT, Relaxed);
+            break;
+        }
+        // PeekMessage dispatches sent hook notifications even if no queued
+        // message is returned. One at a time keeps cancellation responsive.
+        if unsafe { PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) } != 0
+            && msg.message == WM_QUIT
+        {
+            shared.state.store(FAULT, Relaxed);
+            break;
+        }
+    }
+    unsafe { UnhookWindowsHookEx(hook) };
+    drop(CURRENT.with(|cell| cell.borrow_mut().take()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chosen_games_override_fullscreen_detection() {
+        let mut config = Config {
+            gaming: GamingMode::GameOnly,
+            ..Default::default()
+        };
+        assert!(gaming_active(&config, QUNS_BUSY, || unreachable!()));
+        assert!(gaming_active(
+            &config,
+            QUNS_RUNNING_D3D_FULL_SCREEN,
+            || unreachable!()
+        ));
+        assert!(!gaming_active(&config, 0, || unreachable!()));
+        config.games.push(r"D:\Games\game.exe".into());
+        assert!(!gaming_active(&config, QUNS_BUSY, || false));
+        assert!(gaming_active(&config, 0, || true));
+        config.gaming = GamingMode::Off;
+        assert!(!gaming_active(&config, QUNS_BUSY, || unreachable!()));
+    }
+
+    #[test]
+    fn input_filter_and_extended_keys() {
+        let mut event = KBDLLHOOKSTRUCT {
+            vkCode: u32::from(VK_A),
+            ..Default::default()
+        };
+        assert!(physical(&event));
+        for flag in [LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED] {
+            event.flags = flag | LLKHF_UP;
+            assert!(!physical(&event));
+        }
+        assert_eq!(source_key(VK_LEFT, false, 0x4b), VK_NUMPAD4);
+        assert_eq!(source_key(VK_LEFT, true, 0x4b), VK_LEFT);
+        assert_eq!(source_key(VK_RETURN, true, 0x1c), NUM_ENTER);
+        assert_eq!(source_key(VK_RETURN, false, 0x1c), VK_RETURN);
+        let up = unsafe {
+            input(
+                Code {
+                    vk: VK_RETURN,
+                    scan: 0xe01c,
+                },
+                true,
+            )
+            .Anonymous
+            .ki
+        };
+        assert_eq!(up.wScan, 0x1c);
+        assert_eq!(up.dwFlags, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP);
+        assert!(elite_path(r"\\?\HID#VID_1532&PID_0228&MI_00#..."));
+        assert!(!elite_path(r"\\?\HID#VID_1532&PID_0229&MI_00#..."));
+    }
+
+    #[test]
+    fn keypad_releases_match_original_vk_even_if_num_lock_changes() {
+        let mut e = Engine::new(&Config {
+            snap_enabled: true,
+            snap_pairs: vec![[VK_NUMPAD4, VK_D]],
+            remaps_enabled: true,
+            standard: [(VK_X, VK_NUMPAD4)].into(),
+            ..Default::default()
+        });
+        let mut c = Codes {
+            mapped: std::array::from_fn(|key| Code {
+                vk: vk(key),
+                scan: 0,
+            }),
+            native: [None; COUNT],
+        };
+        let (k, d, x) = (VK_NUMPAD4 as usize, VK_D as usize, VK_X as usize);
+        let nav = Code {
+            vk: VK_LEFT,
+            scan: 0x4b,
+        };
+        let digit = c.mapped[k];
+        assert_eq!(c.route(&mut e, k, true, nav, false, false), Action::Pass);
+        assert_eq!(
+            c.route(&mut e, d, true, c.mapped[d], false, false),
+            Action::Send { up: k, down: d }
+        );
+        assert_eq!(c.code(k), nav);
+        e.accepted(k, d, 2);
+        c.retire(&e, k);
+        assert_eq!(
+            c.route(&mut e, d, false, c.mapped[d], false, false),
+            Action::Send { up: d, down: k }
+        );
+        assert_eq!(c.code(k), nav);
+        e.accepted(d, k, 2);
+        assert_eq!(
+            c.route(&mut e, k, false, digit, false, false),
+            Action::Send { up: k, down: 0 }
+        );
+        assert_eq!(c.code(k), nav);
+        e.accepted(k, 0, 1);
+        c.retire(&e, k);
+
+        assert_eq!(
+            c.route(&mut e, x, true, c.mapped[x], false, false),
+            Action::Send { up: 0, down: k }
+        );
+        e.accepted(0, k, 1);
+        assert_eq!(c.route(&mut e, k, true, nav, false, false), Action::Block);
+        assert_eq!(
+            c.route(&mut e, x, false, c.mapped[x], false, false),
+            Action::Block
+        );
+        assert_eq!(
+            c.route(&mut e, k, false, nav, false, false),
+            Action::Send { up: k, down: 0 }
+        );
+        assert_eq!(c.code(k), digit);
+    }
+
+    #[test]
+    #[ignore = "Read-only device enumeration requires a connected BlackWidow Elite"]
+    fn connected_elite_passes_presence_check() {
+        assert!(elite_present());
+    }
+}

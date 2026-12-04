@@ -1,0 +1,662 @@
+//! USB Chroma interoperability references:
+//! - https://github.com/openrazer/openrazer/blob/master/driver/razerchromacommon.c
+//! - https://github.com/openrazer/openrazer/blob/master/driver/razerkbd_driver.c
+//! - https://github.com/openrazer/openrazer/blob/master/driver/razeraccessory_driver.c
+//! - https://github.com/openrazer/openrazer/pull/2896
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+mod ambient;
+pub mod audio;
+mod direct;
+mod hid;
+#[cfg(test)]
+mod live_tests;
+mod mouse;
+pub mod mouse_bindings;
+pub mod patterns;
+mod rings;
+pub mod seiren;
+pub mod wave;
+
+pub use self::hid::{HidEndpoint, HidHandle, collections as hid_collections, razer_payload};
+use crate::model::{Change, Device, Effect, Kind, Reading};
+
+const KEYBOARD: u16 = 0x0228;
+const FIREFLY: u16 = 0x0C04;
+const GOLIATHUS: u16 = 0x0C02;
+const BASE_STATION: u16 = 0x0F08;
+const SEIREN: u16 = 0x056F;
+const DOCK: u16 = 0x00A4;
+const BASILISK_WIRED: u16 = 0x00AA;
+const BASILISK_WIRELESS: u16 = 0x00AB;
+const MATRIX_CLASS: u8 = 0x0F;
+const MATRIX_EFFECT: u8 = 0x02;
+const MATRIX_READ_EFFECT: u8 = 0x82;
+const MATRIX_WRITE_BRIGHTNESS: u8 = 0x04;
+const MATRIX_READ_BRIGHTNESS: u8 = 0x84;
+const STORE: u8 = 0x01;
+const KEYBOARD_ROWS: usize = 6;
+const KEYBOARD_COLS: usize = 22;
+static ATTACHED: Mutex<BTreeMap<String, DeviceRoute>> = Mutex::new(BTreeMap::new());
+
+struct Lighting {
+    name: &'static str,
+    kind: Kind,
+    transaction: u8,
+    zone: u8,
+    wave: bool,
+    brightness_readable: bool,
+}
+
+impl Lighting {
+    fn for_pid(pid: u16) -> Option<Self> {
+        let (name, kind, transaction, zone, wave, brightness_readable) = match pid {
+            KEYBOARD => (
+                "Razer BlackWidow Elite",
+                Kind::Keyboard,
+                0x1F,
+                5,
+                true,
+                true,
+            ),
+            FIREFLY => ("Razer Firefly V2", Kind::Mat, 0x3F, 0, true, false),
+            GOLIATHUS => (
+                "Razer Goliathus Extended Chroma",
+                Kind::Mat,
+                0x3F,
+                0,
+                false,
+                false,
+            ),
+            BASE_STATION => (
+                "Razer Base Station Chroma",
+                Kind::Dock,
+                0x3F,
+                0,
+                true,
+                false,
+            ),
+            SEIREN => ("Razer Seiren V3 Chroma", Kind::Audio, 0x52, 0, true, true),
+            _ => {
+                // Basic effects only. These models use the same extended effect and brightness
+                // payloads. Their physical matrix layouts are model-specific.
+                let (name, transaction) = match pid {
+                    0x024E => ("Razer BlackWidow V3", 0x3F),
+                    0x0A24 => ("Razer BlackWidow V3 Tenkeyless", 0x3F),
+                    0x025D => ("Razer Ornata V2", 0x1F),
+                    0x025E => ("Razer Cynosa V2", 0x1F),
+                    0x026B => ("Razer Huntsman V2 Tenkeyless", 0x1F),
+                    0x0287 => ("Razer BlackWidow V4", 0x1F),
+                    0x028D => ("Razer BlackWidow V4 Pro", 0x1F),
+                    0x02A5 => ("Razer BlackWidow V4 75%", 0x1F),
+                    _ => return None,
+                };
+                (name, Kind::Keyboard, transaction, 5, true, true)
+            }
+        };
+        Some(Self {
+            name,
+            kind,
+            transaction,
+            zone,
+            wave,
+            brightness_readable,
+        })
+    }
+
+    fn effects(&self) -> Vec<Effect> {
+        let mut effects = vec![Effect::Static, Effect::Spectrum, Effect::Breathing];
+        if self.wave {
+            effects.push(Effect::Wave);
+        }
+        effects.push(Effect::Off);
+        effects
+    }
+
+    fn device(&self, pid: u16, endpoints: &[HidEndpoint]) -> Device {
+        let connected = lighting_endpoint(pid, endpoints).is_some();
+        let note = if !connected {
+            "Lighting interface unavailable"
+        } else if pid == SEIREN {
+            "Microphone and lighting controls"
+        } else if self.kind == Kind::Keyboard && pid != KEYBOARD {
+            "Hardware testing pending"
+        } else {
+            "On-device lighting"
+        };
+        Device {
+            pid,
+            name: self.name.into(),
+            kind: self.kind,
+            connection: "USB".into(),
+            note: note.into(),
+            effects: connected.then(|| self.effects()).unwrap_or_default(),
+            brightness: connected,
+            ..Device::default()
+        }
+    }
+
+    fn payload(&self, command: u8, args: &[u8]) -> [u8; 90] {
+        razer_payload(self.transaction, MATRIX_CLASS, command, args)
+    }
+
+    fn effect(&self, effect: Effect, rgb: [u8; 3]) -> [u8; 90] {
+        let [r, g, b] = rgb;
+        let led = self.zone;
+        match effect {
+            Effect::Off => self.payload(MATRIX_EFFECT, &[STORE, led, 0, 0, 0, 0]),
+            Effect::Static => self.payload(MATRIX_EFFECT, &[STORE, led, 1, 0, 0, 1, r, g, b]),
+            Effect::Breathing => self.payload(MATRIX_EFFECT, &[STORE, led, 2, 1, 0, 1, r, g, b]),
+            Effect::Spectrum => self.payload(MATRIX_EFFECT, &[STORE, led, 3, 0, 0, 0]),
+            Effect::Wave => self.wave_payload(crate::model::WAVE_BASE),
+            Effect::Reactive => self.payload(MATRIX_EFFECT, &[STORE, led, 5, 0, 2, 1, r, g, b]),
+            _ => unreachable!("software lighting cannot be encoded as a firmware effect"),
+        }
+    }
+
+    fn wave_payload(&self, delay: u8) -> [u8; 90] {
+        self.payload(MATRIX_EFFECT, &[STORE, self.zone, 4, 1, delay, 0])
+    }
+
+    fn effect_query(&self, pid: u16) -> Option<[u8; 90]> {
+        effect_selector(pid)?;
+        // Synapse uses 80 argument bytes. The microphone needs a shorter
+        // request to fit its 64-byte report.
+        let mut args = [0; 80];
+        args[..2].copy_from_slice(&[STORE, self.zone]);
+        let len = if pid == SEIREN { 12 } else { 80 };
+        Some(self.payload(MATRIX_READ_EFFECT, &args[..len]))
+    }
+
+    fn change_payload(&self, change: &Change) -> Result<[u8; 90], String> {
+        match *change {
+            Change::Brightness(value) => {
+                Ok(self.payload(MATRIX_WRITE_BRIGHTNESS, &[STORE, self.zone, value]))
+            }
+            Change::RainbowWave(speed) if self.wave => {
+                Ok(self.wave_payload(crate::model::wave_delay(speed)))
+            }
+            Change::Light(effect, rgb) if self.effects().contains(&effect) => {
+                Ok(self.effect(effect, rgb))
+            }
+            _ => Err("This setting is unavailable for this device".into()),
+        }
+    }
+}
+
+struct PhysicalDevice {
+    pid: u16,
+    name: Option<String>,
+    endpoints: Vec<HidEndpoint>,
+}
+
+struct DeviceRoute {
+    pid: u16,
+    kind: Kind,
+    physical: Arc<PhysicalDevice>,
+}
+
+fn physical_devices() -> Result<BTreeMap<String, PhysicalDevice>, String> {
+    let mut devices = BTreeMap::new();
+    for item in hid_collections()? {
+        let device = devices
+            .entry(item.physical_key)
+            .or_insert_with(|| PhysicalDevice {
+                pid: item.pid,
+                name: None,
+                endpoints: Vec::new(),
+            });
+        if device.name.is_none() {
+            device.name = item.name;
+        }
+        device.endpoints.push(item.endpoint);
+    }
+    for device in devices.values_mut() {
+        device
+            .endpoints
+            .sort_by(|left, right| left.path.cmp(&right.path));
+    }
+    Ok(devices)
+}
+
+pub fn discover() -> Result<Vec<Device>, String> {
+    let mut found = Vec::new();
+    let mut routes = BTreeMap::new();
+    for (key, device) in physical_devices()? {
+        let pid = device.pid;
+        let mut entries = mouse::devices(pid, &device.endpoints);
+        if entries.is_empty() {
+            let entry = match Lighting::for_pid(pid) {
+                Some(lighting) => lighting.device(pid, &device.endpoints),
+                None => direct::device(pid, &device.endpoints).unwrap_or_else(|| Device {
+                    pid,
+                    name: device
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| format!("Razer USB device {pid:04X}")),
+                    kind: if pid == DOCK { Kind::Dock } else { Kind::Other },
+                    connection: "USB".into(),
+                    note: "No controls available for this device".into(),
+                    ..Device::default()
+                }),
+            };
+            entries.push(entry);
+        }
+        let physical = Arc::new(device);
+        for mut entry in entries {
+            wave::add_effects(&mut entry);
+            entry.key = format!("{key}|{:04x}|{}", entry.pid, entry.key);
+            routes.insert(
+                entry.key.clone(),
+                DeviceRoute {
+                    pid: entry.pid,
+                    kind: entry.kind,
+                    physical: Arc::clone(&physical),
+                },
+            );
+            found.push(entry);
+        }
+    }
+    *ATTACHED
+        .lock()
+        .map_err(|_| "Device inventory is unavailable")? = routes;
+    Ok(found)
+}
+
+pub fn read_buttons(device: &Device) -> mouse_bindings::Buttons {
+    match attached_device(device) {
+        Ok(group) if device.basilisk() => mouse_bindings::read(device, &group.endpoints),
+        _ => {
+            let mut buttons = mouse_bindings::Buttons::default();
+            buttons.note = "Mouse disconnected. Refresh devices.".into();
+            buttons
+        }
+    }
+}
+
+pub fn read(device: &Device) -> Reading {
+    let mut reading = match read_device(device) {
+        Ok(reading) => reading,
+        Err(note) => Reading {
+            note,
+            ..Reading::default()
+        },
+    };
+    reading.wave_fixed = device.seiren();
+    reading
+}
+
+fn read_device(device: &Device) -> Result<Reading, String> {
+    let group = attached_device(device)?;
+    if matches!(group.pid, DOCK | BASILISK_WIRED | BASILISK_WIRELESS) {
+        return Ok(mouse::read(device, &group.endpoints));
+    }
+    if let Some(lighting) = Lighting::for_pid(group.pid) {
+        if group.pid == SEIREN {
+            // Audio endpoints can stay available when the lighting interface is missing.
+            let mut reading =
+                read_light(group.pid, &lighting, &group.endpoints).unwrap_or_else(|note| Reading {
+                    note,
+                    ..Reading::default()
+                });
+            match audio::read() {
+                Ok(state) => reading.audio = state,
+                Err(note) if reading.note.is_empty() => reading.note = note,
+                Err(note) => reading.note.push_str(&format!(" · {note}")),
+            }
+            return Ok(reading);
+        }
+        return read_light(group.pid, &lighting, &group.endpoints);
+    }
+    if direct::device(group.pid, &group.endpoints).is_some() {
+        return direct::read(group.pid, &group.endpoints);
+    }
+    Ok(Reading::default())
+}
+
+fn read_light(pid: u16, lighting: &Lighting, endpoints: &[HidEndpoint]) -> Result<Reading, String> {
+    let endpoint = lighting_endpoint(pid, endpoints).ok_or("Lighting interface unavailable")?;
+    let mut reading = Reading::default();
+    if !lighting.brightness_readable {
+        reading.note = "Current brightness unavailable from the device".into();
+        if effect_selector(pid).is_none() {
+            return Ok(reading);
+        }
+    }
+    let handle = HidHandle::open(endpoint)?;
+    let query = |request| match pid {
+        SEIREN => handle.exchange_seiren(request),
+        KEYBOARD => handle
+            .exchange_razer_with_delay(0, request, std::time::Duration::ZERO)
+            .map(|r| r.to_vec()),
+        _ => handle.exchange_razer(0, request).map(|r| r.to_vec()),
+    };
+    if pid == SEIREN {
+        reading.mic = seiren::read(&handle);
+    }
+    if lighting.brightness_readable {
+        let request = lighting.payload(MATRIX_READ_BRIGHTNESS, &[STORE, lighting.zone, 0]);
+        match query(request).and_then(|r| read_brightness_reply(&r, lighting.zone)) {
+            Ok(level) => reading.brightness = Some(level),
+            Err(note) => reading.note = note,
+        }
+    }
+    if let Some(request) = lighting.effect_query(pid)
+        && let Ok(reply) = query(request)
+    {
+        read_effect_reply(pid, &reply, &mut reading);
+    }
+    Ok(reading)
+}
+
+// Only these models returned validated effect reports. Two single-zone
+// accessories translate a stored, whole-device query into the effective LED
+// at profile zero. Firefly V2 explicitly rejects the getter.
+fn effect_selector(pid: u16) -> Option<[u8; 2]> {
+    match pid {
+        KEYBOARD => Some([STORE, 5]),
+        SEIREN => Some([STORE, 0]),
+        GOLIATHUS => Some([0, 4]),
+        BASE_STATION => Some([0, 5]),
+        _ => None,
+    }
+}
+
+fn read_effect_reply(pid: u16, reply: &[u8], reading: &mut Reading) {
+    if reply.len() < 14 || reply[5] < 6 || effect_selector(pid) != Some([reply[8], reply[9]]) {
+        return;
+    }
+    reading.light = decode_effect(reply);
+    if pid == KEYBOARD && reply[5] >= 9 && reply.len() >= 17 && reply[10] == 5 && reply[13] == 1 {
+        reading.light = Some((Effect::Reactive, [reply[14], reply[15], reply[16]]));
+    }
+    // Zero is the Seiren's placeholder for timing. It echoes the mode only.
+    reading.wave_delay =
+        (pid != SEIREN && matches!(reading.light, Some((Effect::Wave, _))) && reply[12] != 0)
+            .then_some(reply[12]);
+}
+
+fn decode_effect(reply: &[u8]) -> Option<(Effect, [u8; 3])> {
+    let args = reply.get(8..8 + usize::from(*reply.get(5)?))?;
+    Some(match args {
+        [_, _, 0, ..] => (Effect::Off, [0; 3]),
+        [_, _, 1, _, _, 1, r, g, b, ..] => (Effect::Static, [*r, *g, *b]),
+        [_, _, 2, 1, _, 1, r, g, b, ..] => (Effect::Breathing, [*r, *g, *b]),
+        [_, _, 3, ..] => (Effect::Spectrum, [0; 3]),
+        [_, _, 4, _, _, _, ..] => (Effect::Wave, [0; 3]),
+        _ => return None, // Includes streamed frames, two-color effects and reactive modes.
+    })
+}
+
+fn read_brightness_reply(reply: &[u8], zone: u8) -> Result<u8, String> {
+    if reply.len() < 11 || reply[5] < 3 || reply[8..10] != [STORE, zone] {
+        return Err("The device returned an incomplete or mismatched brightness reply".into());
+    }
+    Ok(reply[10])
+}
+
+pub fn apply(device: &Device, change: &Change) -> Result<(), String> {
+    if change.streamed(device) {
+        return Err("This effect requires Emerald’s lighting stream.".into());
+    }
+    if let Change::RainbowWave(speed) = change
+        && (!device.effects.contains(&Effect::Wave)
+            || !(crate::model::WAVE_MIN..=100).contains(speed))
+    {
+        return Err("Unsupported Rainbow Wave speed".into());
+    }
+    let group = attached_device(device)?;
+    if matches!(change, Change::Audio(_) | Change::Mic(_)) {
+        if !device.seiren() || group.pid != SEIREN {
+            return Err("This setting requires a Seiren V3 Chroma".into());
+        }
+        // Reject a stale selection, replacement device or second connected Seiren.
+        let inventory = physical_devices()?;
+        let mut mics = inventory.iter().filter(|(_, d)| d.pid == SEIREN);
+        let (key, current) = mics.next().ok_or("The Seiren is disconnected")?;
+        if mics.next().is_some() || device.key != format!("{key}|{SEIREN:04x}|") {
+            return Err("Connect only the selected Seiren and refresh devices".into());
+        }
+        if let Change::Audio(setting) = change {
+            return audio::apply(*setting);
+        }
+        if let Change::Mic(setting) = change {
+            let endpoint = lighting_endpoint(SEIREN, &current.endpoints)
+                .ok_or("Seiren control interface unavailable")?;
+            return seiren::apply(&HidHandle::open(endpoint)?, *setting);
+        }
+    }
+    if matches!(group.pid, DOCK | BASILISK_WIRED | BASILISK_WIRELESS) {
+        return mouse::apply(device, &group.endpoints, change);
+    }
+    if let Some(lighting) = Lighting::for_pid(group.pid) {
+        return apply_light(group.pid, &lighting, &group.endpoints, change);
+    }
+    if direct::device(group.pid, &group.endpoints).is_some() {
+        return direct::apply(group.pid, &group.endpoints, change);
+    }
+    Err("Controls are unavailable for this device".into())
+}
+
+fn attached_device(device: &Device) -> Result<Arc<PhysicalDevice>, String> {
+    if device.waiting {
+        return Err("Wake the mouse before changing settings.".into());
+    }
+    let routes = ATTACHED
+        .lock()
+        .map_err(|_| "Device inventory is unavailable")?;
+    routes
+        .get(&device.key)
+        .filter(|route| (route.pid, route.kind) == (device.pid, device.kind))
+        .map(|route| Arc::clone(&route.physical))
+        .ok_or_else(|| "Device disconnected. Refresh devices.".into())
+}
+
+fn lighting_endpoint(pid: u16, endpoints: &[HidEndpoint]) -> Option<&HidEndpoint> {
+    if pid == SEIREN {
+        let mut matches = endpoints.iter().filter(|ep| {
+            ep.pid == SEIREN
+                && ep.interface == Some(3)
+                && ep.usage_page == 0xFF53
+                && ep.usage == 4
+                && ep.feature_len == 64
+        });
+        let endpoint = matches.next()?;
+        matches.next().is_none().then_some(endpoint)
+    } else {
+        endpoints
+            .iter()
+            .find(|ep| ep.pid == pid && ep.feature_len == 91 && ep.usage_page == 1 && ep.usage == 2)
+    }
+}
+
+fn apply_light(
+    pid: u16,
+    lighting: &Lighting,
+    endpoints: &[HidEndpoint],
+    change: &Change,
+) -> Result<(), String> {
+    let endpoint = lighting_endpoint(pid, endpoints).ok_or("Lighting interface unavailable")?;
+    let handle = HidHandle::open(endpoint)?;
+    if let Change::Keys(colors) = change
+        && pid == KEYBOARD
+    {
+        return handle.exchange_razer_sequence(0, &keyboard_packets(colors, lighting)?);
+    }
+    // Choose the transport by device for every single-command edit, including Wave speed.
+    let payload = match change {
+        Change::Light(Effect::Reactive, rgb) if pid == KEYBOARD => {
+            lighting.effect(Effect::Reactive, *rgb)
+        }
+        _ => lighting.change_payload(change)?,
+    };
+    if pid == SEIREN {
+        handle.exchange_seiren(payload)?;
+    } else {
+        handle.exchange_razer(0, payload)?;
+    }
+    Ok(())
+}
+
+fn keyboard_packets(colors: &[[u8; 3]], lighting: &Lighting) -> Result<Vec<[u8; 90]>, String> {
+    if colors.len() != KEYBOARD_ROWS * KEYBOARD_COLS {
+        return Err("The keyboard matrix requires 132 RGB colors".into());
+    }
+    let mut packets = Vec::with_capacity(KEYBOARD_ROWS + 1);
+    for (row, colors) in colors.chunks_exact(KEYBOARD_COLS).enumerate() {
+        let mut args = [0; 5 + KEYBOARD_COLS * 3];
+        args[2] = row as u8;
+        args[4] = KEYBOARD_COLS as u8 - 1;
+        for (rgb, slot) in colors.iter().zip(args[5..].chunks_exact_mut(3)) {
+            slot.copy_from_slice(rgb);
+        }
+        packets.push(lighting.payload(0x03, &args));
+    }
+    let mut custom = [0; 12];
+    custom[2] = 8;
+    packets.push(lighting.payload(MATRIX_EFFECT, &custom));
+    Ok(packets)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyboard_reactive_reads_back_exact_color() {
+        let l = Lighting::for_pid(KEYBOARD).unwrap();
+        let p = l.effect(Effect::Reactive, [12, 34, 56]);
+        assert_eq!(&p[8..17], &[STORE, 5, 5, 0, 2, 1, 12, 34, 56]);
+        let mut r = Reading::default();
+        read_effect_reply(KEYBOARD, &p, &mut r);
+        assert_eq!(r.light, Some((Effect::Reactive, [12, 34, 56])));
+    }
+
+    #[test]
+    fn matrix_getter_checks_each_devices_effective_zone() {
+        for (pid, store, led, wave, delay) in [
+            (SEIREN, 1, 0, true, 0),
+            (KEYBOARD, 1, 5, true, 53),
+            (BASE_STATION, 0, 5, true, 53),
+            (GOLIATHUS, 0, 4, false, 0),
+        ] {
+            let mode = if wave { 4 } else { 3 };
+            let mut reply = [2, 0, 0, 0, 0, 6, 15, 0x82, store, led, mode, 1, delay, 0];
+            let mut r = Reading::default();
+            read_effect_reply(pid, &reply, &mut r);
+            assert_eq!(
+                r.light.unwrap().0,
+                if wave { Effect::Wave } else { Effect::Spectrum }
+            );
+            assert_eq!(r.wave_delay, (delay != 0).then_some(delay));
+            reply[9] ^= 1;
+            let mut r = Reading {
+                brightness: Some(99),
+                ..Reading::default()
+            };
+            read_effect_reply(pid, &reply, &mut r);
+            assert_eq!(r.light, None);
+            assert_eq!(r.brightness, Some(99));
+        }
+        assert_eq!(effect_selector(FIREFLY), None);
+    }
+
+    #[test]
+    #[ignore = "Opt-in only: leaves the Seiren V3 Chroma on Rainbow Wave"]
+    fn seiren_wave() {
+        assert_eq!(std::env::var("EMERALD_SEIREN_WAVE").as_deref(), Ok("1"));
+        let devices: Vec<_> = discover()
+            .unwrap()
+            .into_iter()
+            .filter(|d| d.pid == SEIREN)
+            .collect();
+        assert_eq!(devices.len(), 1);
+        let d = &devices[0];
+        let before = read(d);
+        assert!(before.light.is_some() && before.brightness.is_some());
+        let op = Change::Light(Effect::Wave, [0; 3]);
+        if crate::service::matches_value(&before, &op) != Some(true) {
+            let result = apply(d, &op);
+            eprintln!("Seiren Wave acknowledgement {result:?}");
+            result.unwrap();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let after = read(d);
+        eprintln!(
+            "Seiren mode {:?} → {:?}, brightness {:?}",
+            before.light, after.light, after.brightness
+        );
+        assert_eq!(crate::service::matches_value(&after, &op), Some(true));
+        assert_eq!(after.brightness, before.brightness);
+    }
+
+    #[test]
+    #[ignore = "Opt-in only: leaves the Firefly V2 at half Wave speed"]
+    fn firefly_half_speed() {
+        assert_eq!(std::env::var("EMERALD_KEEP_HALF_WAVE").as_deref(), Ok("1"));
+        let list: Vec<_> = discover()
+            .unwrap()
+            .into_iter()
+            .filter(|d| d.pid == FIREFLY)
+            .collect();
+        assert_eq!(list.len(), 1);
+        let d = &list[0];
+        let query = || {
+            let group = attached_device(d).unwrap();
+            let handle =
+                HidHandle::open(lighting_endpoint(FIREFLY, &group.endpoints).unwrap()).unwrap();
+            let mut args = [0; 12];
+            args[0] = STORE;
+            let req = Lighting::for_pid(FIREFLY).unwrap().payload(0x82, &args);
+            handle.exchange_razer(0, req).map(|r| r[8..14].to_vec())
+        };
+        eprintln!("Before: {:?}", query());
+        let result = apply(d, &Change::RainbowWave(50));
+        eprintln!("Firefly V2 acknowledgement: {result:?}");
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        eprintln!("After: {:?}", query());
+        result.unwrap();
+    }
+
+    #[test]
+    fn lighting_packet_matches_wire_format() {
+        let keyboard = Lighting::for_pid(KEYBOARD).unwrap();
+        let packet = keyboard.effect(Effect::Static, [255, 64, 32]);
+        assert_eq!(
+            &packet[..17],
+            &[0, 0x1F, 0, 0, 0, 9, 0x0F, 2, 1, 5, 1, 0, 0, 1, 255, 64, 32]
+        );
+        assert_eq!(packet[88], 0x9F);
+    }
+
+    #[test]
+    fn brightness_rejects_the_wrong_zone_storage_or_payload_length() {
+        let seiren_reply = [2, 0x52, 0, 0, 0, 3, 0x0F, 0x84, STORE, 0, 255];
+        assert_eq!(read_brightness_reply(&seiren_reply, 0), Ok(255));
+        assert!(read_brightness_reply(&seiren_reply, 5).is_err());
+        assert!(read_brightness_reply(&seiren_reply[..10], 0).is_err());
+        let mut invalid = seiren_reply;
+        invalid[5] = 2;
+        assert!(read_brightness_reply(&invalid, 0).is_err());
+        invalid = seiren_reply;
+        invalid[8] = 0;
+        assert!(read_brightness_reply(&invalid, 0).is_err());
+    }
+
+    #[test]
+    fn keyboard_rows_preserve_color_order_and_finish_in_custom_mode() {
+        let keyboard = Lighting::for_pid(KEYBOARD).unwrap();
+        let colors: Vec<[u8; 3]> = (0..132).map(|index| [index, 0, 255 - index]).collect();
+        let packets = keyboard_packets(&colors, &keyboard).unwrap();
+        assert_eq!(packets.len(), 7);
+        for (row, report) in packets[..6].iter().enumerate() {
+            assert_eq!(&report[5..13], &[71, 0x0F, 3, 0, 0, row as u8, 0, 21]);
+            assert_eq!(&report[13..16], &colors[row * 22]);
+            assert_eq!(&report[76..79], &colors[row * 22 + 21]);
+        }
+        assert_eq!(&packets[6][5..11], &[12, 0x0F, 2, 0, 0, 8]);
+        assert!(keyboard_packets(&colors[..131], &keyboard).is_err());
+    }
+}
