@@ -1,5 +1,13 @@
 # Emerald
 
+## Automated Windows builds and releases
+
+Each push to `master` tests and packages the Windows x64 executable. Download the **Emerald-Windows-x64** artifact from the [workflow run](https://github.com/oshoubber/Emerald/actions/workflows/windows-release.yml).
+
+To publish a release, push a tag matching the version in `Cargo.toml` with a leading `v` (for example, `v0.1.0`). After the tagged build passes, GitHub publishes its `Emerald.exe` with generated release notes. Versions with a prerelease suffix are marked as prereleases.
+
+## Running Emerald
+
 Emerald is an independent Windows x64 app for selected Razer devices. Open `dist\Emerald.exe`. The app needs no installer or browser. The full visual effects require an OpenGL 3.3 graphics driver.
 
 X hides Emerald in the Windows tray. Minimize keeps it on the taskbar. Click the tray icon or reopen the desktop shortcut to restore the window. Right-click the tray icon to exit.

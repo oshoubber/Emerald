@@ -1,0 +1,56 @@
+name: Windows build and release
+
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check release version
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $manifest = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $package = $manifest.packages | Where-Object name -eq 'emerald'
+          if ($env:GITHUB_REF_NAME -cne "v$($package.version)") {
+            throw 'The release tag must match the Emerald version in Cargo.toml.'
+          }
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
+      - name: Test and package the portable executable
+        shell: pwsh
+        run: ./package.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Emerald-Windows-x64
+          path: dist/Emerald.exe
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Emerald-Windows-x64
+      - name: Publish the tested executable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" Emerald.exe --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "Emerald $GITHUB_REF_NAME" --generate-notes "${flags[@]}"
