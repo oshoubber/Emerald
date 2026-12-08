@@ -50,6 +50,8 @@ The redraw rate measures app rendering. Actual display refresh and resource use 
 
 ## 🖱️ Device support
 
+Emerald recognizes 283 product IDs from the [OpenRazer device list](https://github.com/openrazer/openrazer#device-support). Basic lighting is implemented for 36 keyboard product IDs with compatible backlight commands. Other recognized devices can appear with their model name and icon while their controls are still in development.
+
 These are the models available for testing on the development PC. Features vary by model and connection.
 
 | Category | Model | Main controls |

@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 
 mod ambient;
 pub mod audio;
+mod catalog;
 mod direct;
 mod hid;
 #[cfg(test)]
@@ -26,6 +27,8 @@ pub use self::power::{PowerBlank, power_supported, remembers_brightness, shutdow
 use crate::model::{Change, Device, Effect, Kind, Reading};
 
 const KEYBOARD: u16 = 0x0228;
+const V3_PRO_WIRED: u16 = 0x025A;
+const V3_PRO_RECEIVER: u16 = 0x025C;
 const FIREFLY: u16 = 0x0C04;
 const GOLIATHUS: u16 = 0x0C02;
 const BASE_STATION: u16 = 0x0F08;
@@ -84,18 +87,8 @@ impl Lighting {
             _ => {
                 // Basic effects only. These models use the same extended effect and brightness
                 // payloads. Their physical matrix layouts are model-specific.
-                let (name, transaction) = match pid {
-                    0x024E => ("Razer BlackWidow V3", 0x3F),
-                    0x0A24 => ("Razer BlackWidow V3 Tenkeyless", 0x3F),
-                    0x025D => ("Razer Ornata V2", 0x1F),
-                    0x025E => ("Razer Cynosa V2", 0x1F),
-                    0x026B => ("Razer Huntsman V2 Tenkeyless", 0x1F),
-                    0x0287 => ("Razer BlackWidow V4", 0x1F),
-                    0x028D => ("Razer BlackWidow V4 Pro", 0x1F),
-                    0x02A5 => ("Razer BlackWidow V4 75%", 0x1F),
-                    _ => return None,
-                };
-                (name, Kind::Keyboard, transaction, 5, true, true)
+                let model = catalog::lookup(pid)?;
+                (model.name, model.kind, model.lighting_tx?, 5, true, true)
             }
         };
         Some(Self {
@@ -132,7 +125,9 @@ impl Lighting {
             pid,
             name: self.name.into(),
             kind: self.kind,
-            connection: "USB".into(),
+            connection: catalog::lookup(pid)
+                .map_or("USB", |m| m.link.label())
+                .into(),
             note: note.into(),
             effects: connected.then(|| self.effects()).unwrap_or_default(),
             brightness: connected,
@@ -220,7 +215,64 @@ fn physical_devices() -> Result<BTreeMap<String, PhysicalDevice>, String> {
             .endpoints
             .sort_by(|left, right| left.path.cmp(&right.path));
     }
+    merge_connection_routes(&mut devices, |device| {
+        if catalog::lookup(device.pid)?.lighting_tx.is_some() {
+            if let Some(id) = lighting_endpoint(device.pid, &device.endpoints)
+                .and_then(|ep| HidHandle::open(ep).ok())
+                .and_then(|h| {
+                    h.exchange_razer(0, razer_payload(0xFF, 0, 0x82, &[0; 22]))
+                        .ok()
+                })
+                .and_then(|reply| mouse::wave::parse_serial(&reply[8..30]))
+            {
+                return Some(id);
+            }
+        }
+        device
+            .endpoints
+            .iter()
+            .find_map(|ep| HidHandle::open(ep).ok()?.usb_serial())
+    });
     Ok(devices)
+}
+
+fn merge_connection_routes(
+    devices: &mut BTreeMap<String, PhysicalDevice>,
+    mut identity: impl FnMut(&PhysicalDevice) -> Option<[u8; 22]>,
+) {
+    use catalog::Link;
+    let mut families: BTreeMap<_, (Vec<_>, Vec<_>)> = BTreeMap::new();
+    for (key, device) in devices.iter() {
+        let Some(model) = catalog::lookup(device.pid) else {
+            continue;
+        };
+        match model.link {
+            Link::Cable => families.entry(model.name).or_default().0.push(key.clone()),
+            Link::Receiver => families.entry(model.name).or_default().1.push(key.clone()),
+            _ => {}
+        }
+    }
+    for (wired, receivers) in families
+        .values()
+        .filter(|(w, r)| !w.is_empty() && !r.is_empty())
+    {
+        let mut ids: BTreeMap<_, (usize, Vec<_>)> = BTreeMap::new();
+        for key in wired {
+            if let Some(id) = identity(&devices[key]) {
+                ids.entry(id).or_default().0 += 1;
+            }
+        }
+        for key in receivers {
+            if let Some(id) = identity(&devices[key]) {
+                ids.entry(id).or_default().1.push(key);
+            }
+        }
+        for (count, receivers) in ids.values() {
+            if *count == 1 && receivers.len() == 1 {
+                devices.remove(receivers[0]);
+            }
+        }
+    }
 }
 
 pub fn discover() -> Result<Vec<Device>, String> {
@@ -232,16 +284,20 @@ pub fn discover() -> Result<Vec<Device>, String> {
         if entries.is_empty() {
             let entry = match Lighting::for_pid(pid) {
                 Some(lighting) => lighting.device(pid, &device.endpoints),
-                None => direct::device(pid, &device.endpoints).unwrap_or_else(|| Device {
-                    pid,
-                    name: device
-                        .name
-                        .clone()
-                        .unwrap_or_else(|| format!("Razer USB device {pid:04X}")),
-                    kind: if pid == DOCK { Kind::Dock } else { Kind::Other },
-                    connection: "USB".into(),
-                    note: "No controls available for this device".into(),
-                    ..Device::default()
+                None => direct::device(pid, &device.endpoints).unwrap_or_else(|| {
+                    let model = catalog::lookup(pid);
+                    Device {
+                        pid,
+                        name: model
+                            .as_ref()
+                            .map(|m| m.name.to_owned())
+                            .or_else(|| device.name.clone())
+                            .unwrap_or_else(|| format!("Razer USB device {pid:04X}")),
+                        kind: model.as_ref().map_or(Kind::Other, |m| m.kind),
+                        connection: model.map_or("USB", |m| m.link.label()).into(),
+                        note: "No controls available for this device".into(),
+                        ..Device::default()
+                    }
                 }),
             };
             entries.push(entry);
@@ -457,6 +513,15 @@ fn attached_device(device: &Device) -> Result<Arc<PhysicalDevice>, String> {
 }
 
 fn lighting_endpoint(pid: u16, endpoints: &[HidEndpoint]) -> Option<&HidEndpoint> {
+    if matches!(pid, V3_PRO_WIRED | V3_PRO_RECEIVER) {
+        let mut matches = endpoints
+            .iter()
+            .filter(|ep| ep.pid == pid && ep.interface == Some(2) && ep.feature_len == 91);
+        let endpoint = matches.next()?;
+        if matches.next().is_none() {
+            return Some(endpoint);
+        }
+    }
     if pid == SEIREN {
         let mut matches = endpoints.iter().filter(|ep| {
             ep.pid == SEIREN
@@ -563,6 +628,75 @@ mod tests {
             assert_eq!(r.brightness, Some(99));
         }
         assert_eq!(effect_selector(FIREFLY), None);
+    }
+
+    #[test]
+    fn unrelated_models_and_duplicate_serials_keep_their_own_routes() {
+        let make = |pid| PhysicalDevice {
+            pid,
+            endpoints: vec![],
+            name: None,
+        };
+        let mut devices = BTreeMap::from([
+            ("viper cable".into(), make(0x00C0)),
+            ("viper receiver".into(), make(0x00C1)),
+            ("second receiver".into(), make(0x00C1)),
+            ("deathadder cable".into(), make(0x00B6)),
+            ("widow receiver".into(), make(V3_PRO_RECEIVER)),
+        ]);
+        merge_connection_routes(&mut devices, |_| Some([1; 22]));
+        assert_eq!(devices.len(), 5);
+        devices.remove("second receiver");
+        merge_connection_routes(&mut devices, |_| Some([1; 22]));
+        assert_eq!(devices.len(), 3);
+        assert!(!devices.contains_key("viper receiver"));
+        assert!(devices.contains_key("widow receiver"));
+    }
+
+    #[test]
+    fn v3_pro_inventory_and_lighting() {
+        for (pid, tx, link) in [
+            (V3_PRO_WIRED, 0x3F, "USB"),
+            (V3_PRO_RECEIVER, 0x9F, "Wireless"),
+        ] {
+            let light = Lighting::for_pid(pid).unwrap();
+            let endpoint = HidEndpoint {
+                pid,
+                interface: Some(2),
+                feature_len: 91,
+                usage_page: 0xff00,
+                usage: 1,
+                path: String::new(),
+            };
+            let device = light.device(pid, &[endpoint]);
+            assert_eq!(device.kind, Kind::Keyboard);
+            assert_eq!(device.connection, link);
+            assert!(device.brightness && device.effects.contains(&Effect::Wave));
+            assert_eq!(light.effect(Effect::Spectrum, [0; 3])[1], tx);
+        }
+        for (receiver_id, count) in [(Some([1; 22]), 1), (Some([2; 22]), 2), (None, 2)] {
+            let mut devices = BTreeMap::from_iter(
+                [("wired", V3_PRO_WIRED), ("receiver", V3_PRO_RECEIVER)].map(|(key, pid)| {
+                    (
+                        key.to_owned(),
+                        PhysicalDevice {
+                            pid,
+                            name: None,
+                            endpoints: vec![],
+                        },
+                    )
+                }),
+            );
+            merge_connection_routes(&mut devices, |d| {
+                if d.pid == V3_PRO_WIRED {
+                    Some([1; 22])
+                } else {
+                    receiver_id
+                }
+            });
+            assert_eq!(devices.len(), count);
+            assert!(devices.contains_key("wired"));
+        }
     }
 
     #[test]

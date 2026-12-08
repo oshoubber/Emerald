@@ -369,6 +369,17 @@ impl HidHandle {
         Ok(caps)
     }
 
+    pub(super) fn usb_serial(&self) -> Option<[u8; 22]> {
+        use windows_sys::Win32::Devices::HumanInterfaceDevice::HidD_GetSerialNumberString;
+        let mut buf = [0u16; 128];
+        if !unsafe {
+            HidD_GetSerialNumberString(self.raw, buf.as_mut_ptr().cast(), size_of_val(&buf) as u32)
+        } {
+            return None;
+        }
+        super::mouse::wave::parse_serial(wide_string(&buf).as_bytes())
+    }
+
     fn name(&self) -> Option<String> {
         let mut name = [0u16; 128];
         let has_name = unsafe {
@@ -439,6 +450,8 @@ pub fn collections() -> Result<Vec<Collection>, String> {
         return Err(os_error("Enumerating present HID devices"));
     }
     let mut collections = Vec::new();
+    let mut containers = std::collections::BTreeMap::new();
+    let mut keys = Vec::new();
     for index in 0.. {
         let mut interface = SP_DEVICE_INTERFACE_DATA {
             cbSize: size_of::<SP_DEVICE_INTERFACE_DATA>() as u32,
@@ -460,10 +473,7 @@ pub fn collections() -> Result<Vec<Collection>, String> {
         let path_fields = path.to_ascii_lowercase();
         // Razer interfaces can include protected keyboard and mouse top-level collections.
         // The interface path still identifies the device when those handles are unavailable.
-        if hex_field(&path_fields, "vid_", 4) != Some(VENDOR) {
-            continue;
-        }
-        let Some(pid) = hex_field(&path_fields, "pid_", 4) else {
+        let Some(pid) = razer_product(&path_fields) else {
             continue;
         };
         let mut endpoint = HidEndpoint {
@@ -489,12 +499,28 @@ pub fn collections() -> Result<Vec<Collection>, String> {
             name = handle.name();
         }
         let physical_key = physical_key(node, pid, &path_fields);
+        let container = container_key(node, pid);
+        if let Some(key) = &container {
+            if physical_key.starts_with(r"usb\") {
+                containers
+                    .entry(key.clone())
+                    .or_insert_with(|| physical_key.clone());
+            }
+        }
+        keys.push(container);
         collections.push(Collection {
             endpoint,
             pid,
             physical_key,
             name,
         });
+    }
+    for (item, container) in collections.iter_mut().zip(keys) {
+        if let Some(container) = container {
+            if !item.physical_key.starts_with(r"usb\") {
+                item.physical_key = containers.get(&container).cloned().unwrap_or(container);
+            }
+        }
     }
     Ok(collections)
 }
@@ -539,6 +565,37 @@ fn device_interface(
     Some((path, node.DevInst))
 }
 
+fn container_key(node: u32, pid: u16) -> Option<String> {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::CM_Get_DevNode_PropertyW;
+    use windows_sys::Win32::Devices::Properties::{DEVPKEY_Device_ContainerId, DEVPROP_TYPE_GUID};
+    let mut bytes = [0u8; 16];
+    let mut size = bytes.len() as u32;
+    let mut ty = 0;
+    let status = unsafe {
+        CM_Get_DevNode_PropertyW(
+            node,
+            &DEVPKEY_Device_ContainerId,
+            &mut ty,
+            bytes.as_mut_ptr(),
+            &mut size,
+            0,
+        )
+    };
+    // Windows reserves the all-zero ID and {00000000-0000-0000-ffff-ffffffffffff} for non-device containers.
+    if status == CR_SUCCESS
+        && ty == DEVPROP_TYPE_GUID
+        && size == 16
+        && bytes != [0; 16]
+        && !(bytes[..8] == [0; 8] && bytes[8..] == [255; 8])
+    {
+        return Some(format!(
+            "container-{pid:04x}-{:032x}",
+            u128::from_le_bytes(bytes)
+        ));
+    }
+    None
+}
+
 fn physical_key(mut node: u32, pid: u16, fallback: &str) -> String {
     let usb_hardware_id = format!(r"usb\vid_1532&pid_{pid:04x}\");
     let initial_id = device_id(node);
@@ -580,6 +637,16 @@ fn wide_string(data: &[u16]) -> String {
     String::from_utf16_lossy(&data[..length])
 }
 
+fn razer_product(path: &str) -> Option<u16> {
+    if hex_field(path, "vid_", 4) == Some(VENDOR) {
+        return hex_field(path, "pid_", 4);
+    }
+    // Bluetooth HID identifies the USB vendor namespace with a 0002 prefix.
+    path.contains("vid&00021532_pid&")
+        .then(|| hex_field(path, "_pid&", 4))
+        .flatten()
+}
+
 fn hex_field(path: &str, name: &str, width: usize) -> Option<u16> {
     let (_, value) = path.split_once(name)?;
     u16::from_str_radix(value.get(..width)?, 16).ok()
@@ -615,6 +682,22 @@ pub fn razer_payload(transaction: u8, class: u8, command: u8, arguments: &[u8]) 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn identifies_usb_and_bluetooth_vendor_paths() {
+        assert_eq!(
+            super::razer_product("hid#vid_1532&pid_0081&mi_00"),
+            Some(0x81)
+        );
+        assert_eq!(
+            super::razer_product("hid#{guid}_vid&00021532_pid&0095"),
+            Some(0x95)
+        );
+        assert_eq!(
+            super::razer_product("hid#{guid}_vid&0002046d_pid&0095"),
+            None
+        );
+    }
+
     use super::*;
 
     #[test]

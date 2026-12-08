@@ -56,7 +56,7 @@ fn serial(h: &HidHandle, tx: u8) -> Option<Serial> {
     parse_serial(&reply[8..30])
 }
 
-fn parse_serial(bytes: &[u8]) -> Option<Serial> {
+pub(in crate::hardware) fn parse_serial(bytes: &[u8]) -> Option<Serial> {
     let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
     let id = &bytes[..end];
     if !(8..=22).contains(&end)
