@@ -3,8 +3,11 @@ use std::collections::HashMap;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering::Relaxed},
+};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, SetLastError, WAIT_FAILED, WAIT_OBJECT_0};
@@ -69,7 +72,7 @@ enum Step {
 struct ValidatedMacro {
     name: String,
     trigger_text: String,
-    trigger: Chord,
+    trigger: Option<Chord>,
     sequence: Vec<Step>,
 }
 
@@ -91,14 +94,18 @@ fn parse_definitions(definitions: &[MacroDefinition]) -> Result<Vec<ValidatedMac
         if name.is_empty() {
             return Err(format!("Give macro {} a name.", index + 1));
         }
-        let trigger = parse_chord(&definition.trigger)
+        let trigger = (!definition.trigger.trim().is_empty())
+            .then(|| parse_chord(&definition.trigger))
+            .transpose()
             .map_err(|error| format!("Trigger for “{name}”. {error}"))?;
-        if trigger.key == VK_F12 {
+        if trigger.is_some_and(|chord| chord.key == VK_F12) {
             return Err(format!(
                 "Trigger for “{name}”. Windows reserves F12 for debugging."
             ));
         }
-        if let Some(previous_name) = trigger_names.insert(trigger, name) {
+        if let Some(trigger) = trigger
+            && let Some(previous_name) = trigger_names.insert(trigger, name)
+        {
             return Err(format!(
                 "“{name}” and “{previous_name}” have the same trigger."
             ));
@@ -137,6 +144,15 @@ fn parse_definitions(definitions: &[MacroDefinition]) -> Result<Vec<ValidatedMac
         }
     }
     Ok(macros)
+}
+
+fn global_shortcuts(definitions: &[MacroDefinition]) -> Result<Vec<ValidatedMacro>, String> {
+    let mut entries = parse_definitions(definitions)?;
+    entries.retain(|m| m.trigger.is_some());
+    if entries.is_empty() {
+        return Err("Give a macro a global shortcut first.".into());
+    }
+    Ok(entries)
 }
 
 fn parse_step(value: &str) -> Result<Step, String> {
@@ -250,11 +266,50 @@ pub struct MacroRuntime {
 }
 
 impl MacroRuntime {
+    /// Play a saved sequence without registering or synthesizing its trigger.
+    /// Validate the entire library so a step cannot activate another shortcut.
+    pub fn assigned(
+        definitions: &[MacroDefinition],
+        index: usize,
+        window: usize,
+        cancelled: Arc<AtomicBool>,
+    ) -> Result<Self, String> {
+        let entry = parse_definitions(definitions)?
+            .into_iter()
+            .nth(index)
+            .ok_or("This macro is no longer available.")?;
+        let stop_event = Arc::new(create_stop_event()?);
+        let event = stop_event.clone();
+        let (errors_tx, errors) = mpsc::sync_channel(1);
+        let worker = thread::Builder::new()
+            .name("Emerald assigned macro".into())
+            .spawn(move || {
+                let result = PlayTarget::current(&event).and_then(|mut target| {
+                    if target.window as usize != window {
+                        return Err(
+                            "Playback stopped because the foreground window changed.".into()
+                        );
+                    }
+                    target.cancelled = Some(&cancelled);
+                    target.play(&entry)
+                });
+                if let Err(error) = result
+                    && !cancelled.load(Relaxed)
+                    && !stop_requested(&event)
+                {
+                    let _ = errors_tx.try_send(format!("“{}”. {error}", entry.name));
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            stop_event,
+            worker: Some(worker),
+            errors,
+        })
+    }
+
     pub fn start(definitions: &[MacroDefinition]) -> Result<Self, String> {
-        let macros = parse_definitions(definitions)?;
-        if macros.is_empty() {
-            return Err("Add a macro before enabling shortcuts.".to_owned());
-        }
+        let macros = global_shortcuts(definitions)?;
 
         let stop_event = Arc::new(create_stop_event()?);
         let worker_event = Arc::clone(&stop_event);
@@ -321,12 +376,13 @@ impl RegisteredHotkeys {
     fn register(macros: &[ValidatedMacro]) -> Result<Self, String> {
         let mut registered = Self::default();
         for entry in macros {
+            let trigger = entry.trigger.ok_or("Missing global shortcut.")?;
             let success = unsafe {
                 RegisterHotKey(
                     null_mut(),
                     (registered.0 + 1) as i32,
-                    entry.trigger.modifiers | MOD_NOREPEAT,
-                    u32::from(entry.trigger.key),
+                    trigger.modifiers | MOD_NOREPEAT,
+                    u32::from(trigger.key),
                 )
             };
             if success == 0 {
@@ -394,7 +450,10 @@ fn hotkey_worker(
         else {
             continue;
         };
-        if entry.trigger.matches_message(&message) {
+        if entry
+            .trigger
+            .is_some_and(|trigger| trigger.matches_message(&message))
+        {
             let result = PlayTarget::current(stop_event).and_then(|target| target.play(entry));
             discard_messages(stop_event);
             if let Err(error) = result
@@ -448,6 +507,7 @@ fn stop_requested(stop_event: &OwnedHandle) -> bool {
 }
 
 struct PlayTarget<'a> {
+    cancelled: Option<&'a AtomicBool>,
     stop_event: &'a OwnedHandle,
     window: HWND,
     thread_id: u32,
@@ -461,6 +521,7 @@ impl<'a> PlayTarget<'a> {
             return Err("No foreground window was available for playback.".to_owned());
         }
         Ok(Self {
+            cancelled: None,
             stop_event,
             window,
             thread_id,
@@ -468,10 +529,18 @@ impl<'a> PlayTarget<'a> {
     }
 
     fn play(&self, entry: &ValidatedMacro) -> Result<(), String> {
+        // Keyboard assignments and registered shortcuts use separate workers.
+        // Never interleave their chords or enqueue delayed playback.
+        static PLAYING: Mutex<()> = Mutex::new(());
+        let _playing = PLAYING
+            .try_lock()
+            .map_err(|_| "Another macro is playing.")?;
         let started = Instant::now();
         loop {
             self.check()?;
-            if !key_is_down(entry.trigger.key) && !modifier_is_down() {
+            if (self.cancelled.is_some() || entry.trigger.is_none_or(|k| !key_is_down(k.key)))
+                && !modifier_is_down()
+            {
                 break;
             }
             if started.elapsed() >= RELEASE_TIMEOUT {
@@ -508,7 +577,8 @@ impl<'a> PlayTarget<'a> {
 
     fn check(&self) -> Result<(), String> {
         discard_messages(self.stop_event);
-        if stop_requested(self.stop_event) {
+        if stop_requested(self.stop_event) || self.cancelled.is_some_and(|flag| flag.load(Relaxed))
+        {
             return Err(STOPPED.to_owned());
         }
         if unsafe { GetForegroundWindow() } != self.window
@@ -671,7 +741,7 @@ mod tests {
         )])
         .unwrap();
         assert_eq!(
-            macros[0].trigger,
+            macros[0].trigger.unwrap(),
             Chord {
                 modifiers: MOD_CONTROL | MOD_ALT,
                 key: VK_F1
@@ -726,6 +796,27 @@ mod tests {
         assert!(validate_definitions(&[definition(" ", "F13", "A")]).is_err());
         assert!(validate_definitions(&[definition("Test", "Alt+F12", "A")]).is_err());
         assert!(validate_definitions(&[definition("Test", "F13", "F12, S, 0ms")]).is_ok());
+    }
+
+    #[test]
+    fn assignment_only_macros_do_not_register_but_still_check_for_loops() {
+        let mut defs = vec![
+            definition("Copy", "", "Ctrl+C"),
+            definition("Paste", " ", "Ctrl+V"),
+        ];
+        assert!(
+            parse_definitions(&defs)
+                .unwrap()
+                .iter()
+                .all(|m| m.trigger.is_none())
+        );
+        assert!(global_shortcuts(&defs).is_err());
+        defs.push(definition("Cut", "F13", "Ctrl+X"));
+        let globals = global_shortcuts(&defs).unwrap();
+        assert_eq!(globals.len(), 1);
+        assert_eq!(globals[0].name, "Cut");
+        defs[0].sequence = "F13".into();
+        assert!(validate_definitions(&defs).is_err());
     }
 
     #[test]

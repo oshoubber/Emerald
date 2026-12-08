@@ -1,0 +1,656 @@
+use super::*;
+use crate::model::Scene;
+use crate::storage::SceneSet;
+use std::{collections::BTreeSet, sync::Arc};
+mod controls;
+mod diagram;
+mod scenes;
+
+const SEA: [[u8; 3]; 3] = [[92, 255, 200], [101, 205, 250], [176, 144, 255]];
+const BASIC: u16 = 0x0c02;
+const SLOTS: [(u16, Kind, &str); 7] = [
+    (0x228, Kind::Keyboard, "BlackWidow Elite"),
+    (0xab, Kind::Mouse, "Basilisk V3 Pro"),
+    (0xa4, Kind::Dock, "Mouse Dock Pro"),
+    (0xc04, Kind::Mat, "Firefly V2"),
+    (BASIC, Kind::Mat, "Goliathus"),
+    (0xf08, Kind::Dock, "Base Station"),
+    (0x56f, Kind::Audio, "Seiren V3"),
+];
+fn slot(d: &Device) -> usize {
+    SLOTS
+        .iter()
+        .position(|&(pid, _, _)| pid == d.pid || (pid == 0xab && d.basilisk()))
+        .unwrap()
+}
+pub(super) fn supported(d: &Device) -> bool {
+    !d.waiting && (d.led_count() > 0 || (d.pid == BASIC && !d.effects.is_empty()))
+}
+
+fn indices(d: &Device) -> impl Iterator<Item = usize> + '_ {
+    let board = d.blackwidow();
+    let n = if board {
+        art::tiles().len()
+    } else {
+        d.led_count().max(1)
+    };
+    (0..n).map(move |i| if board { art::tiles()[i].index } else { i })
+}
+
+fn zone_name(d: &Device, leds: &[usize]) -> String {
+    if leds.is_empty() {
+        return "Select zones".into();
+    }
+    if d.pid == BASIC {
+        return "Whole mat".into();
+    }
+    if leds.len() == indices(d).count() {
+        return match slot(d) {
+            0 => "All keys",
+            2 | 3 | 5 => "Light ring",
+            _ => "All zones",
+        }
+        .into();
+    }
+    if d.basilisk() && leds.len() == 11 && leds.iter().all(|l| *l >= 2) {
+        return "Underglow".into();
+    }
+    if leds.len() > 1 {
+        return format!(
+            "{} {}",
+            leds.len(),
+            if d.blackwidow() { "keys" } else { "zones" }
+        );
+    }
+    let i = leds[0];
+    if d.blackwidow()
+        && let Some(t) = art::tiles().iter().find(|t| t.index == i)
+    {
+        return art::key_name(i, t.label);
+    }
+    if d.basilisk() {
+        return match i {
+            0 => "Scroll wheel".into(),
+            1 => "Logo".into(),
+            _ => format!("Underglow {}", i - 1),
+        };
+    }
+    format!("LED {}", i + 1)
+}
+
+fn groups(d: &Device, scene: &Scene) -> Vec<(Brush, Vec<usize>)> {
+    let mut groups: Vec<(Brush, Vec<usize>)> = vec![];
+    for i in indices(d) {
+        if let Some(&b) = scene.leds.get(i) {
+            match groups.iter_mut().find(|(s, _)| *s == b) {
+                Some((_, list)) => list.push(i),
+                None => groups.push((b, vec![i])),
+            }
+        }
+    }
+    groups.sort_by_key(|(_, list)| list.len());
+    groups
+}
+pub(super) fn device_summary(p: &Painter, r: Rect, d: &Device, scene: &Scene, s: f32) {
+    let groups = groups(d, scene);
+    let font = (15. * s).max(12.);
+    for (n, (b, leds)) in groups.iter().take(2).enumerate() {
+        let y = r.top() + r.height() * (n as f32 + 0.5) / groups.len().min(2) as f32;
+        if n == 1 && groups.len() > 2 {
+            label(
+                p,
+                r.left(),
+                y,
+                &format!("{} more assignments", groups.len() - 1),
+                font,
+                MUTED,
+            );
+        } else {
+            effect_glyph(p, pos2(r.left() + 9., y), b.effect, 16., ICE);
+            title(
+                p,
+                r.left() + 26.,
+                y,
+                &shortened(p, &zone_name(d, leds), r.width() * 0.48 - 26., bold(font)),
+                font,
+                WHITE,
+            );
+            right(
+                p,
+                r.right(),
+                y,
+                &shortened(p, effect_name(b.effect), r.width() * 0.50, bold(font)),
+                font,
+                ACC,
+            );
+        }
+    }
+}
+
+fn seed(d: &Device, draft: Option<&Draft>, example: bool) -> Scene {
+    let n = d.led_count().max(1);
+    let mut b = Brush::default();
+    if example {
+        b.gradient = Some(SEA);
+        b.effect = if d.pid == BASIC {
+            Effect::Static
+        } else if d.pid == 0xa4 {
+            Effect::Tidal
+        } else {
+            Effect::Wave
+        };
+        b.width = 72;
+        if d.pid == 0xa4 {
+            b.angle = 45
+        }
+        let mut leds = vec![b; n];
+        if d.blackwidow() {
+            leds[68] = Brush {
+                effect: Effect::AudioMeter,
+                speed: 65,
+                gradient: Some([[44, 125, 171], [44, 205, 199], SEA[0]]),
+                ..b
+            }
+        }
+        if d.basilisk() {
+            leds[0] = Brush {
+                effect: Effect::Ripple,
+                width: 35,
+                ..b
+            }
+        }
+        return Scene {
+            name: "Night shift".into(),
+            leds,
+        };
+    }
+    if let Some(s) = draft {
+        let v = s.value();
+        if let Some(scene) = v.studio
+            && scene.valid(d)
+        {
+            return (*scene).clone();
+        }
+        if let Some(Change::Keys(colors)) = s.latest("Lighting")
+            && colors.len() == n
+        {
+            return Scene {
+                name: String::new(),
+                leds: colors
+                    .iter()
+                    .map(|color| Brush { color: *color, ..b })
+                    .collect(),
+            };
+        }
+        if let Some((e, color)) = v.light {
+            b.effect = e;
+            if e.colored() {
+                b.color = color
+            }
+            if let Some(speed) = v.effect_speed {
+                b.speed = speed;
+            }
+            if e == Effect::Wave {
+                b.speed = v
+                    .timed_wave
+                    .or_else(|| s.saved_pace())
+                    .unwrap_or(50)
+                    .clamp(20, 100);
+            }
+        }
+    }
+    let mut leds = vec![
+        Brush {
+            effect: Effect::Off,
+            ..Default::default()
+        };
+        n
+    ];
+    for i in indices(d) {
+        leds[i] = b;
+    }
+    Scene {
+        name: String::new(),
+        leds,
+    }
+}
+
+#[derive(Default, Clone)]
+struct Work {
+    set: SceneSet,
+    included: BTreeSet<String>,
+    dirty: bool,
+}
+impl Work {
+    fn loaded(set: SceneSet) -> Self {
+        Self {
+            included: set.devices.keys().cloned().collect(),
+            set,
+            dirty: false,
+        }
+    }
+    fn export(&self, name: &str) -> SceneSet {
+        let mut set = self.set.clone();
+        set.name = name.trim().to_owned();
+        set.devices.retain(|key, _| self.included.contains(key));
+        for scene in set.devices.values_mut() {
+            Arc::make_mut(scene).name.clone_from(&set.name)
+        }
+        set
+    }
+}
+
+type Selection = BTreeMap<String, Vec<usize>>;
+#[derive(Default)]
+pub(super) struct Editor {
+    work: Work,
+    undo: Vec<Work>,
+    redo: Vec<Work>,
+    selection: Selection,
+    initialized: bool,
+    focus: Option<String>,
+    drag: Option<Selection>,
+    pointer_edit: bool,
+    playback: Option<f64>,
+    clipboard: Option<Brush>,
+    review: BTreeSet<String>,
+    delete: Option<usize>,
+    pub(super) applying: bool,
+    demo: bool,
+}
+impl Editor {
+    fn checkpoint(&mut self) {
+        if self.undo.len() >= 48 {
+            self.undo.remove(0);
+        }
+        self.undo.push(self.work.clone());
+        self.redo.clear();
+    }
+    fn replace(&mut self, work: Work) {
+        self.checkpoint();
+        self.work = work;
+    }
+    fn undo(&mut self, redo: bool) {
+        let (from, to) = if redo {
+            (&mut self.redo, &mut self.undo)
+        } else {
+            (&mut self.undo, &mut self.redo)
+        };
+        if let Some(w) = from.pop() {
+            to.push(std::mem::replace(&mut self.work, w));
+        }
+    }
+    fn select(&mut self, d: &Device, leds: Vec<usize>) {
+        self.initialized = true;
+        self.selection = Selection::from([(d.key.clone(), leds)]);
+        if self.focus.is_some() {
+            self.focus = Some(d.key.clone())
+        }
+    }
+    fn brush(&self) -> Option<(Brush, bool)> {
+        let mut all = self.selection.iter().flat_map(|(key, leds)| {
+            leds.iter()
+                .filter_map(|i| self.work.set.devices.get(key)?.leds.get(*i).copied())
+        });
+        let first = all.next()?;
+        Some((first, all.any(|b| b != first)))
+    }
+    fn paint(&mut self, b: Brush, held: bool) {
+        self.edit_brushes(held, |brush| *brush = b);
+    }
+    fn edit_brushes(&mut self, held: bool, edit: impl Fn(&mut Brush)) {
+        if !self.pointer_edit {
+            self.checkpoint();
+        }
+        self.pointer_edit = held;
+        for (key, list) in &self.selection {
+            if let Some(scene) = self.work.set.devices.get_mut(key) {
+                let scene = Arc::make_mut(scene);
+                for &i in list {
+                    if let Some(brush) = scene.leds.get_mut(i) {
+                        edit(brush);
+                    }
+                }
+                self.work.included.insert(key.clone());
+            }
+        }
+        self.work.dirty = true;
+    }
+}
+
+fn command(d: &Device, scene: &Arc<Scene>) -> Option<Change> {
+    if !supported(d) {
+        return None;
+    }
+    let op = if d.pid == BASIC && scene.leds.len() == 1 {
+        let b = scene.leds[0];
+        if b.speed != 50 && crate::hardware::wave::adjustable(d, b.effect) {
+            Change::PacedEffect(b.effect, b.color, b.speed)
+        } else {
+            Change::Light(b.effect, b.color)
+        }
+    } else {
+        Change::Studio(scene.clone())
+    };
+    service::valid(d, &op).then_some(op)
+}
+
+fn demo_devices() -> Vec<Device> {
+    SLOTS
+        .iter()
+        .map(|&(pid, kind, label)| Device {
+            key: format!("preview-{pid}"),
+            name: label.into(),
+            kind,
+            pid,
+            effects: vec![Effect::Wave, Effect::Static, Effect::Breathing, Effect::Off],
+            ..Default::default()
+        })
+        .collect()
+}
+fn example(devs: &[Device]) -> Work {
+    Work::loaded(SceneSet {
+        name: "Night shift".into(),
+        devices: devs
+            .iter()
+            .map(|d| (d.key.clone(), seed(d, None, true).into()))
+            .collect(),
+    })
+}
+
+impl App {
+    pub(super) fn studio_snapshot(&mut self, ctx: &Context) {
+        if self.capture.is_none() || self.studio.demo {
+            return;
+        }
+        let focus = std::env::args().any(|a| a == "--studio-focus");
+        if !focus && !std::env::args().any(|a| a == "--studio") {
+            return;
+        }
+        self.page = Page::Studio;
+        let devices = demo_devices();
+        self.studio.demo = true;
+        self.studio.work = example(&devices);
+        if focus {
+            self.studio.focus = Some(devices[0].key.clone());
+            self.studio.select(&devices[0], vec![68]);
+        } else {
+            self.studio.select(&devices[1], vec![0]);
+            if std::env::args().any(|a| a == "--studio-picker") {
+                self.studio.paint(
+                    Brush {
+                        effect: Effect::Static,
+                        color: [140, 36, 245],
+                        ..Brush::default()
+                    },
+                    false,
+                );
+                ctx.data_mut(|d| d.insert_temp(Id::new("preview picker"), true));
+            }
+        }
+    }
+    pub(super) fn edit_in_studio(&mut self, d: &Device, draft: &Draft, ctx: &Context) {
+        let scene = seed(d, Some(draft), false);
+        let ed = &mut self.studio;
+        if !scene.name.is_empty() && ed.work.set.name != scene.name {
+            let mut work = self
+                .prefs
+                .scenes
+                .iter()
+                .find(|s| s.name == scene.name)
+                .cloned()
+                .map(Work::loaded)
+                .unwrap_or_default();
+            work.set.name = scene.name.clone();
+            work.set.devices.insert(d.key.clone(), scene.into());
+            work.included.insert(d.key.clone());
+            ed.replace(work);
+        } else if !ed.work.included.contains(&d.key) || !ed.work.dirty {
+            ed.checkpoint();
+            ed.work.included.insert(d.key.clone());
+            ed.work.set.devices.insert(d.key.clone(), scene.into());
+        }
+        ed.focus = Some(d.key.clone());
+        ed.select(d, indices(d).collect());
+        self.page = Page::Studio;
+        self.intro = ctx.input(|i| i.time);
+    }
+    fn studio_devices(&self) -> Vec<Device> {
+        let mut devs = if self.studio.demo {
+            demo_devices()
+        } else {
+            self.devices
+                .iter()
+                .filter(|d| supported(d))
+                .cloned()
+                .collect()
+        };
+        devs.sort_by_key(slot);
+        devs
+    }
+    pub(super) fn studio_panel(&mut self, u: &mut Ui, body: Rect, now: f64) {
+        let devs = self.studio_devices();
+        let s = (body.width() / 1372.)
+            .min(body.height() / 800.)
+            .clamp(0.64, 1.15);
+        let ed = &mut self.studio;
+        if ed.work.set.name.is_empty() {
+            ed.work.set.name = "My scene".into()
+        }
+        ed.selection
+            .retain(|key, _| devs.iter().any(|d| d.key == *key));
+        if !devs.iter().any(|d| Some(&d.key) == ed.focus.as_ref()) {
+            ed.focus = None
+        }
+        if !ed.initialized
+            && let Some(d) = devs
+                .iter()
+                .find(|d| d.key == self.device)
+                .or_else(|| devs.first())
+        {
+            ed.select(d, indices(d).collect());
+        }
+        let header = at(body.left(), body.top() + 4. * s, body.width(), 62. * s);
+        self.studio_toolbar(u, header, s, now, !devs.is_empty());
+        let r = Rect::from_min_max(
+            pos2(body.left(), header.bottom() + 20. * s),
+            body.max - vec2(0., 18. * s),
+        );
+        if devs.is_empty() {
+            self.pane(u.painter(), r, 22.);
+            center_text(
+                u.painter(),
+                r.center(),
+                "Connect or wake a supported lighting device",
+                18.,
+                MUTED,
+            );
+            return;
+        }
+        let ed = &mut self.studio;
+        for d in &devs {
+            if ed
+                .work
+                .set
+                .devices
+                .get(&d.key)
+                .is_none_or(|v| v.leds.len() != d.led_count().max(1))
+            {
+                let scene = seed(d, self.drafts.get(&d.key), false);
+                ed.work.set.devices.insert(d.key.clone(), scene.into());
+                ed.work.included.remove(&d.key);
+            }
+        }
+        let t = ed.playback.map_or(0.37, |start| now - start);
+        if ed.playback.is_some() && u.input(|i| i.focused) {
+            u.ctx().request_repaint_after(Duration::from_millis(48));
+        }
+        if ed.focus.is_some() {
+            self.studio_focus(u, r, &devs, s, t);
+        } else {
+            self.studio_desk(u, r, &devs, s, t);
+        }
+        if !u.input(|i| i.pointer.primary_down()) {
+            self.studio.pointer_edit = false
+        }
+    }
+    fn studio_toolbar(&mut self, u: &Ui, r: Rect, s: f32, now: f64, ready: bool) {
+        let p = u.painter();
+        let y = r.center().y;
+        title(p, r.left(), y, "Lighting Studio", 31. * s, WHITE);
+        let mut x = r.right();
+        let mut next = |w: f32| {
+            x -= w * s;
+            let a = at(x, y - 23. * s, w * s, 46. * s);
+            x -= 12. * s;
+            a
+        };
+        let ed = &mut self.studio;
+        let apply = action(u, next(170.), "Apply scene", true, ready && !self.busy);
+        let running = ed.playback.is_some();
+        let pre = next(148.);
+        if action(
+            u,
+            pre,
+            if running { "Stop" } else { "Preview" },
+            false,
+            ready,
+        ) {
+            ed.playback = (!running).then_some(now);
+        }
+        u.interact(pre, u.id().with("preview note"), Sense::hover())
+            .on_hover_text("Simulate motion, input and audio on screen.");
+        let save = action(u, next(132.), "Save", false, ready && !self.read_only);
+        let shortcuts = self.overlay.is_none() && !u.memory(|m| m.any_popup_open());
+        for (redo, code, key, tag) in [
+            (true, 0xe7a6, Key::Y, "Redo"),
+            (false, 0xe7a7, Key::Z, "Undo"),
+        ] {
+            let a = next(38.);
+            if (if redo { &ed.redo } else { &ed.undo }).is_empty() {
+                glyph(p, a.center(), code, 16., MUTED.gamma_multiply(0.40));
+            } else if icon(u, a, tag, code)
+                || shortcuts && u.input_mut(|i| i.consume_key(Modifiers::CTRL, key))
+            {
+                ed.undo(redo);
+            }
+        }
+        let l = r.left() + 246. * s;
+        p.vline(l, y - 16. * s..=y + 16. * s, Stroke::new(1.0_f32, LINE));
+        let name = if ed.work.dirty {
+            format!("{}  •", ed.work.set.name)
+        } else {
+            ed.work.set.name.clone()
+        };
+        let w = p
+            .layout_no_wrap(name.clone(), bold(18. * s), WHITE)
+            .size()
+            .x
+            + 54.;
+        let a = at(l + 6., y - 22. * s, w.min(x - l - 6.), 44. * s);
+        let (res, h, _) = hit(u, a, "scenes", "Open scenes");
+        p.rect_filled(a, 10., WHITE.gamma_multiply(0.08 * h));
+        title(
+            p,
+            a.left() + 10.,
+            y,
+            &shortened(p, &name, a.width() - 38., bold(18. * s)),
+            18. * s,
+            MUTED,
+        );
+        glyph(p, pos2(a.right() - 14., y), 0xe70d, 11., MUTED);
+        if res.clicked() || save {
+            self.entry = ed.work.set.name.clone();
+            ed.delete = None;
+            self.open(Overlay::Scenes, u.ctx());
+        } else if apply {
+            ed.review = ed.work.included.clone();
+            if ed.review.is_empty() {
+                ed.review.extend(ed.selection.keys().cloned());
+            }
+            self.open(Overlay::SceneReview, u.ctx());
+        }
+    }
+}
+fn center_text(p: &Painter, q: Pos2, text: &str, size: f32, col: C) {
+    p.text(q, Align2::CENTER_CENTER, text, bold(size), col);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn night_shift_targets_the_key_wheel_and_ring_with_a_whole_mat_fallback() {
+        let devices = demo_devices();
+        let set = example(&devices).set;
+        let scene = |i: usize| &set.devices[&devices[i].key];
+        assert_eq!(scene(0).leds[68].effect, Effect::AudioMeter);
+        assert_eq!(scene(1).leds[0].effect, Effect::Ripple);
+        assert_eq!(scene(2).leds[7].effect, Effect::Tidal);
+        assert!(matches!(
+            command(&devices[4], scene(4)),
+            Some(Change::Light(Effect::Static, _))
+        ));
+        for (i, d) in devices.iter().enumerate() {
+            assert!(command(d, scene(i)).is_some());
+            assert!(command(d, &Arc::default()).is_none());
+        }
+        let mut waiting = devices[1].clone();
+        waiting.waiting = true;
+        assert!(command(&waiting, scene(1)).is_none());
+    }
+    #[test]
+    fn slider_edits_group_once_and_export_only_included_devices() {
+        let devices = demo_devices();
+        let mut ed = Editor {
+            work: example(&devices),
+            ..Default::default()
+        };
+        ed.work.included.clear();
+        let keyboard = &devices[0];
+        ed.select(keyboard, vec![68, 69]);
+        let original = ed.work.set.clone();
+        for speed in 45..=60 {
+            ed.paint(
+                Brush {
+                    effect: Effect::Ripple,
+                    speed,
+                    ..Default::default()
+                },
+                true,
+            );
+        }
+        assert_eq!(ed.undo.len(), 1);
+        ed.undo(false);
+        assert!(ed.work.set == original);
+        ed.undo(true);
+        let saved = ed.work.export("  Glow ");
+        let reloaded: SceneSet =
+            serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert!(saved == reloaded);
+        assert_eq!(reloaded.devices.len(), 1);
+        let scene = &reloaded.devices[&keyboard.key];
+        assert_eq!(scene.name, "Glow");
+        assert_eq!(scene.leds[69].speed, 60);
+        assert_eq!(scene.leds[70], original.devices[&keyboard.key].leds[70]);
+    }
+    #[test]
+    fn quick_lighting_only_replaces_one_devices_preview_until_apply() {
+        let devs = demo_devices();
+        let set = example(&devs).set;
+        let mut s = Draft::default();
+        s.live.studio = Some(set.devices[&devs[1].key].clone());
+        s.edit(Change::Light(Effect::Static, [1, 2, 3]));
+        assert!(s.value().studio.is_none());
+        s.staged.clear();
+        assert_eq!(
+            s.value().studio.as_ref().unwrap(),
+            &set.devices[&devs[1].key]
+        );
+        assert_eq!(
+            set.devices[&devs[0].key].leds[68].effect,
+            Effect::AudioMeter
+        );
+    }
+}

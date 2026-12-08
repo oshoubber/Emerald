@@ -14,10 +14,20 @@ type Packet = [u8; 90];
 use super::patterns::Frame;
 
 pub fn supported(d: &Device) -> bool {
-    d.effects.contains(&Effect::Wave)
+    d.pid != super::GOLIATHUS
+        && d.effects.contains(&Effect::Wave)
         && (mouse::supported(d)
             || (Layout::new(d.pid).is_some()
                 && Lighting::for_pid(d.pid).is_some_and(|l| l.kind == d.kind)))
+}
+
+pub fn adjustable(d: &Device, effect: Effect) -> bool {
+    d.effects.contains(&effect)
+        && !matches!(
+            effect,
+            Effect::Off | Effect::Static | Effect::Ambient | Effect::AudioMeter | Effect::Wave
+        )
+        && (supported(d) || (d.pid == super::GOLIATHUS && d.kind == crate::model::Kind::Mat))
 }
 
 pub fn add_effects(d: &mut Device) {
@@ -38,7 +48,7 @@ enum Transport {
 
 impl Stream {
     pub fn start(d: &Device) -> Result<Self, String> {
-        if !supported(d) {
+        if !supported(d) && !adjustable(d, Effect::Spectrum) {
             return Err("Timed Wave is unavailable for this device".into());
         }
         if mouse::supported(d) {
@@ -46,7 +56,7 @@ impl Stream {
         }
         let group = attached_device(d)?;
         if group.pid != d.pid {
-            return Err("The Wave device changed. Refresh devices.".into());
+            return Err("The lighting device changed. Wait for it to reconnect.".into());
         }
         let endpoint =
             lighting_endpoint(d.pid, &group.endpoints).ok_or("Lighting interface unavailable")?;
@@ -73,6 +83,13 @@ impl Stream {
     }
 
     // False means the dock is waiting for the original mouse.
+    pub fn ready(&mut self) -> Result<bool, String> {
+        match &mut self.0 {
+            Transport::Mouse(m) => m.ready(),
+            Transport::Matrix(_) => Ok(true),
+        }
+    }
+
     pub fn draw(&mut self, frame: Frame) -> Result<bool, String> {
         match &mut self.0 {
             Transport::Mouse(m) => m.draw(frame),
@@ -93,6 +110,12 @@ impl Stream {
         match &mut self.0 {
             Transport::Matrix(m) => m.restore = None,
             Transport::Mouse(m) => m.yield_to_synapse(),
+        }
+    }
+
+    pub fn verify_after_power_pause(&mut self) {
+        if let Transport::Mouse(mouse) = &mut self.0 {
+            mouse.verify_after_power_pause();
         }
     }
 }
@@ -123,7 +146,14 @@ impl Drop for Matrix {
 fn restore_packet(pid: u16, light: &Lighting, reply: &[u8]) -> Packet {
     let mut previous = Reading::default();
     read_effect_reply(pid, reply, &mut previous);
-    let (effect, color) = previous.light.unwrap_or((Effect::Wave, [0; 3]));
+    let (effect, color) = previous.light.unwrap_or((
+        if light.wave {
+            Effect::Wave
+        } else {
+            Effect::Spectrum
+        },
+        [0; 3],
+    ));
     let mut p = light.effect(effect, color);
     p[8] = 0;
     if pid == FIREFLY {
@@ -146,6 +176,42 @@ const MAT_X: &[u8] = &[3, 2, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 6, 6, 6, 6, 5, 4];
 const STAND_X: &[u8] = &[0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 6, 6, 6, 6];
 const MIC_X: &[u8] = &[6, 4, 2, 0, 10, 8, 0, 3, 6, 9];
 
+fn strip(pid: u16) -> Option<(&'static [u8], usize)> {
+    match pid {
+        FIREFLY => Some((MAT_X, 7)),
+        BASE_STATION => Some((STAND_X, 7)),
+        SEIREN => Some((MIC_X, 12)),
+        super::DOCK => Some((&mouse::DOCK_X, 3)),
+        super::BASILISK_WIRED | super::BASILISK_WIRELESS => Some((&mouse::MOUSE_X, 5)),
+        _ => None,
+    }
+}
+
+impl Device {
+    pub fn led_count(&self) -> usize {
+        if self.waiting || !supported(self) {
+            0
+        } else if self.pid == KEYBOARD {
+            KEYBOARD_COLS * KEYBOARD_ROWS
+        } else {
+            strip(self.pid).map_or(0, |s| s.0.len())
+        }
+    }
+
+    /// The same physical centers used to sample light in report order.
+    pub fn led_point(&self, led: usize) -> [f32; 2] {
+        if self.pid == KEYBOARD {
+            return super::rings::key_center(led);
+        }
+        if let Some((xs, width)) = strip(self.pid)
+            && let Some(&x) = xs.get(led)
+        {
+            return super::rings::point(self.pid, led, x as f32 / (width - 1) as f32);
+        }
+        [0.; 2]
+    }
+}
+
 fn key_x(row: usize, col: usize) -> usize {
     match (row, col) {
         (0, 1 | 20) | (1 | 2, 1..=14) | (3, 14) | (4, 3..=12 | 14) | (5, 1..=3) => col - 1,
@@ -163,10 +229,12 @@ struct Layout {
 impl Layout {
     fn new(pid: u16) -> Option<Self> {
         let (strip, width) = match pid {
+            super::GOLIATHUS => (Some(&[0][..]), 1),
             KEYBOARD => (None, KEYBOARD_COLS),
-            FIREFLY => (Some(MAT_X), 7),
-            BASE_STATION => (Some(STAND_X), 7),
-            SEIREN => (Some(MIC_X), 12),
+            FIREFLY | BASE_STATION | SEIREN => {
+                let (coords, width) = strip(pid)?;
+                (Some(coords), width)
+            }
             _ => return None,
         };
         Some(Self {
@@ -188,6 +256,11 @@ impl Layout {
         out: &mut [Packet; KEYBOARD_ROWS + 1],
     ) -> usize {
         let frame = frame.into();
+        if self.width == 1 {
+            let [r, g, b] = frame.rgb(0, 1, 0.5, 0);
+            out[0] = light.payload(MATRIX_EFFECT, &[0, light.zone, 1, 0, 0, 1, r, g, b]);
+            return 1;
+        }
         let rows = if self.strip.is_some() {
             1
         } else {
@@ -325,6 +398,38 @@ mod tests {
     }
 
     #[test]
+    fn studio_keyboard_routes_mixed_sources_to_exact_report_cells_and_blanks() {
+        use crate::model::Brush;
+        let layout = Layout::new(KEYBOARD).unwrap();
+        let light = Lighting::for_pid(KEYBOARD).unwrap();
+        let mut leds = vec![Brush::default(); 132];
+        leds[68].effect = Effect::AudioMeter; // A
+        leds[69].effect = Effect::Reactive; // S
+        leds[70].effect = Effect::Reactive; // D
+        leds[71].effect = Effect::Ambient; // F
+        let mut packets = [[0; 90]; KEYBOARD_ROWS + 1];
+        for level in [0., 1.] {
+            let frame = Frame::test_studio(KEYBOARD, leds.clone(), level, 0.);
+            layout.frame(&light, frame, false, &mut packets);
+            assert!(packets.iter().all(|p| volatile_frame(p, false)));
+            assert_eq!(
+                &packets[3][19..22],
+                if level > 0. { &[255, 0, 0] } else { &[0; 3] }
+            );
+            assert_eq!(&packets[3][22..25], &Brush::default().color);
+            assert_eq!(&packets[3][25..28], &[0; 3]);
+            assert_eq!(&packets[3][28..31], &[123, 45, 67]);
+            assert_eq!(&packets[3][31..34], &Brush::default().color);
+        }
+        layout.frame(&light, Frame::default(), false, &mut packets);
+        assert!(
+            packets[..6]
+                .iter()
+                .all(|p| p[13..79].iter().all(|v| *v == 0))
+        );
+    }
+
+    #[test]
     fn wave_moves_right_and_wraps() {
         assert_eq!(rainbow(0.), [255, 0, 0]);
         assert_eq!(rainbow(-1. / 3.), [0, 0, 255]);
@@ -349,7 +454,17 @@ mod tests {
         assert_eq!(&p[8..17], &[0, 5, 1, 0, 0, 1, 20, 30, 40]);
         let unknown = restore_packet(FIREFLY, &Lighting::for_pid(FIREFLY).unwrap(), &[]);
         assert_eq!(&unknown[8..14], &[0, 0, 4, 1, 80, 0]);
-        assert!(Layout::new(0x0C02).is_none());
+        let mat = Lighting::for_pid(super::super::GOLIATHUS).unwrap();
+        let layout = Layout::new(super::super::GOLIATHUS).unwrap();
+        let mut packets = [[0; 90]; KEYBOARD_ROWS + 1];
+        let count = layout.frame(&mat, 0., true, &mut packets);
+        assert_eq!(count, 1);
+        assert!(volatile_frame(&packets[0], false));
+        assert_eq!(&packets[0][8..17], &[0, 0, 1, 0, 0, 1, 255, 0, 0]);
+        assert!(!volatile_frame(
+            &mat.effect(Effect::Static, [255, 0, 0]),
+            false
+        ));
         let mut missing = light.device(KEYBOARD, &[]);
         assert!(!supported(&missing));
         missing.effects.push(Effect::Wave);

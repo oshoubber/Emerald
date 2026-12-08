@@ -29,7 +29,7 @@ pub(super) fn progress(u: &Ui, r: Rect, s: f32, reduced: bool) {
     let text = "Applying and checking…";
     u.interact(r, u.id().with("progress"), Sense::hover())
         .widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
-    let center = inline(u, r, s, text, MUTED);
+    let center = r.center();
     let radius = (6. * s).max(5.);
     let angle = if reduced {
         0.
@@ -50,21 +50,32 @@ pub(super) fn progress(u: &Ui, r: Rect, s: f32, reduced: bool) {
 }
 
 pub(super) fn result(u: &Ui, r: Rect, s: f32, message: &str, warn: bool) -> bool {
-    let text = if message.contains('\n') {
-        if warn {
-            "Some changes weren’t confirmed"
+    let text = if warn {
+        if message.starts_with("Lighting stopped ·") {
+            "Lighting stopped"
         } else {
-            "Changes confirmed"
+            "Change unconfirmed"
         }
+    } else if message.contains('\n') {
+        "Changes confirmed"
     } else {
         message
     };
     let (response, hover, _) = hit(u, r, "receipt", &format!("{text}. Show details"));
-    let (ink, symbol) = face(warn);
-    let color = mix(ink, WHITE, hover * 0.25);
-    let center = inline(u, r, s, text, color);
+    let stopped = message.starts_with("Lighting stopped ·");
+    let (ink, symbol) = if warn && !stopped {
+        (c(0xe8c86b), 0xe7ba)
+    } else {
+        face(warn)
+    };
+    let color = mix(ink, WHITE, hover * 0.18);
+    let center = if warn {
+        inline(u, r, s, text, color)
+    } else {
+        r.center()
+    };
     glyph(u.painter(), center, symbol, (14. * s).max(12.), color);
-    response.on_hover_text("Show details").clicked()
+    response.clicked()
 }
 
 #[derive(Clone)]
@@ -231,14 +242,17 @@ fn footer_text_stays_put_and_spinner_rotates() {
             );
             for shape in out.shapes {
                 match shape.shape {
-                    Shape::Text(t) if t.galley.text() == label => origins.push(t.pos),
+                    Shape::Text(t) if t.galley.text() == "Change unconfirmed" => {
+                        origins.push(t.pos)
+                    }
+                    Shape::Text(t) => assert_ne!(t.galley.text(), label),
                     Shape::Path(p) if p.points.len() == 25 => arc_starts.push(p.points[0]),
                     _ => {}
                 }
             }
         }
-        assert_eq!(origins.len(), 4);
-        assert!(origins.iter().all(|p| *p == origins[0]));
+        assert_eq!(origins.len(), 1);
+
         assert_eq!(arc_starts.len(), 2);
         assert_ne!(arc_starts[0], arc_starts[1]);
     }

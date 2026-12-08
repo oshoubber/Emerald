@@ -30,12 +30,14 @@ fn row(u: &mut Ui, key: &str, value: Option<String>) {
 }
 
 impl App {
-    pub(super) fn info(&mut self, u: &mut Ui, r: Rect, d: &Device) {
+    pub(super) fn info(&self, u: &mut Ui, r: Rect, d: &Device) {
+        let current = self.devices.iter().find(|device| device.key == d.key);
+        let d = current.unwrap_or(d);
         let Some(draft) = self.drafts.get(&d.key) else {
             return;
         };
         let v = &draft.live;
-        let area = at(r.left(), r.top(), r.width(), r.height() - 56.);
+        let area = at(r.left(), r.top(), r.width(), r.height() - 31.);
         let mut child = u.new_child(UiBuilder::new().max_rect(area));
         child.set_clip_rect(child.clip_rect().intersect(area));
         ScrollArea::vertical()
@@ -49,6 +51,8 @@ impl App {
                     u,
                     "Connection",
                     match d.connection.as_str() {
+                        _ if current.is_none() => Some("Disconnected".into()),
+                        _ if d.waiting => Some("Waiting for mouse".into()),
                         "" => None,
                         "Mouse Dock Pro" | "HyperSpeed receiver" => {
                             Some(format!("Wireless via {}", d.connection))
@@ -210,33 +214,13 @@ impl App {
                     }
                 }
             });
-        let reload = at(r.right() - 145., r.bottom() - 40., 145., 40.);
         label(
             u.painter(),
             r.left(),
-            reload.center().y,
+            r.bottom() - 9.,
             "Device readings exclude pending edits.",
             13.,
             MUTED,
         );
-        if action(
-            u,
-            reload,
-            if self.busy {
-                "Reading…"
-            } else {
-                "Reload readings"
-            },
-            false,
-            !self.busy,
-        ) {
-            let job = if d.waiting {
-                self.closing = true;
-                Job::Scan(false)
-            } else {
-                Job::Read(d.clone())
-            };
-            self.send(job);
-        }
     }
 }

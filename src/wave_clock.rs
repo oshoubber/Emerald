@@ -1,6 +1,6 @@
 use crate::{
-    hardware::patterns::Animator,
-    model::{Change, Effect},
+    hardware::patterns::{Animator, Frame},
+    model::{Change, Effect, Scene},
 };
 use crate::{hardware::wave::Stream, model::Device, service::Event};
 use std::{
@@ -18,7 +18,7 @@ fn phase(tick: u64, speed: u8) -> f32 {
     ((tick % UNITS * u64::from(speed)) % UNITS) as f32 / UNITS as f32
 }
 
-fn synapse_active() -> bool {
+pub(super) fn synapse_active() -> bool {
     static CACHE: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
     let Ok(mut cache) = CACHE.lock() else {
         return true;
@@ -28,13 +28,7 @@ fn synapse_active() -> bool {
     {
         return active;
     }
-    let active = matches!(
-        crate::windows::synapse::status().0,
-        "Synapse 3 detected"
-            | "Synapse 4 detected"
-            | "Synapse 3 and 4 detected"
-            | "Razer AppEngine detected"
-    );
+    let active = crate::windows::synapse::status().conflict();
     *cache = Some((Instant::now(), active));
     active
 }
@@ -43,10 +37,73 @@ pub struct Clock {
     frames: std::sync::Arc<std::sync::atomic::AtomicU64>,
     // None while paused. Reset the rate measurement after waking.
     since: std::sync::Arc<Mutex<Option<Instant>>>,
-    stop: mpsc::Sender<()>,
+    commands: mpsc::Sender<Command>,
     worker: Option<thread::JoinHandle<()>>,
-    pub mode: (Effect, [u8; 3]),
+    pub mode: Option<(Effect, [u8; 3])>,
+    pub studio: Option<std::sync::Arc<Scene>>,
     pub speed: Option<u8>,
+    pub effect_speed: Option<u8>,
+}
+
+enum Command {
+    Stop,
+    PowerBlank(bool, mpsc::Sender<Result<(), String>>),
+}
+
+// Phase 1 acquires and samples inputs on their owning thread. Only then
+// release the old HID stream. Phase 2 acknowledges the first device frame.
+fn handoff(
+    result: &mpsc::Receiver<Result<(), String>>,
+    permit: mpsc::Sender<()>,
+    release_previous: impl FnOnce(),
+) -> Result<(), String> {
+    result.recv().map_err(|e| e.to_string())??;
+    release_previous();
+    permit.send(()).map_err(|e| e.to_string())?;
+    result.recv().map_err(|e| e.to_string())?
+}
+
+fn wait(
+    rx: &mpsc::Receiver<Command>,
+    delay: Duration,
+    stream: &mut Stream,
+    animator: &mut Animator,
+    epoch: &Mutex<Option<Instant>>,
+) -> bool {
+    match rx.recv_timeout(delay) {
+        Err(mpsc::RecvTimeoutError::Timeout) => true,
+        Ok(Command::PowerBlank(true, done)) => {
+            let result = stream.draw(Frame::default()).and_then(|delivered| {
+                if delivered {
+                    Ok(())
+                } else {
+                    Err("The mouse is unavailable for automatic lighting.".into())
+                }
+            });
+            let blanked = result.is_ok();
+            let _ = done.send(result);
+            if !blanked {
+                return true;
+            }
+            // Keep the effect, transport and original restoration state alive,
+            // but stop all animation sampling and HID traffic until wake.
+            *epoch.lock().unwrap() = None;
+            animator.pause();
+            stream.verify_after_power_pause();
+            while let Ok(Command::PowerBlank(blank, done)) = rx.recv() {
+                let _ = done.send(Ok(()));
+                if !blank {
+                    return true;
+                }
+            }
+            false
+        }
+        Ok(Command::PowerBlank(false, done)) => {
+            let _ = done.send(Ok(()));
+            true
+        }
+        Ok(Command::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => false,
+    }
 }
 
 impl Clock {
@@ -62,22 +119,53 @@ impl Clock {
     pub fn streaming(&self) -> bool {
         self.active() && self.since.lock().unwrap().is_some()
     }
+    pub fn set_power_blank(&self, blank: bool) -> Result<(), String> {
+        let (tx, rx) = mpsc::channel();
+        self.commands
+            .send(Command::PowerBlank(blank, tx))
+            .map_err(|_| "Lighting stream stopped.")?;
+        rx.recv()
+            .map_err(|_| "Lighting stream stopped.".to_owned())?
+    }
     pub fn start(
         d: Device,
         change: &Change,
         events: mpsc::Sender<Event>,
         ctx: egui::Context,
+        release_previous: impl FnOnce(),
     ) -> Result<Self, String> {
         if synapse_active() {
             return Err("Exit Synapse and Chroma to stream lighting from Emerald.".into());
         }
-        let (effect, color, speed) = match *change {
-            Change::TimedWave(speed) => (Effect::Wave, [0; 3], speed),
-            Change::Light(effect, color) if change.streamed(&d) => (effect, color, 0),
+        let (effect, color, speed, studio) = match *change {
+            Change::Studio(ref scene) if scene.valid(&d) => {
+                (Effect::Static, [0; 3], 0, Some(scene.clone()))
+            }
+            Change::PacedEffect(e, color, speed) if crate::service::valid(&d, change) => {
+                (e, color, speed, None)
+            }
+            Change::TimedWave(speed) => (Effect::Wave, [0; 3], speed, None),
+            Change::Light(effect, color) if change.streamed(&d) => (effect, color, 0, None),
             _ => return Err("Unsupported streaming effect.".into()),
         };
-        let (stop, rx) = mpsc::channel();
+        let effect_speed = matches!(change, Change::PacedEffect(..)).then_some(speed);
+        let scene = if effect_speed.is_some() {
+            let brush = crate::model::Brush {
+                effect,
+                color,
+                speed,
+                ..Default::default()
+            };
+            Some(std::sync::Arc::new(Scene {
+                name: String::new(),
+                leds: vec![brush; d.led_count().max(1)],
+            }))
+        } else {
+            studio.clone()
+        };
+        let (commands, rx) = mpsc::channel();
         let (ready, result) = mpsc::channel();
+        let (permit, begin) = mpsc::channel();
         let frames = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let count = frames.clone();
         let since = std::sync::Arc::new(Mutex::new(None));
@@ -87,13 +175,29 @@ impl Clock {
             .spawn(move || {
                 static START: OnceLock<Instant> = OnceLock::new();
                 let start = *START.get_or_init(Instant::now);
-                let mut animator = match Animator::new(effect, color, d.pid) {
+                let mut animator = match Animator::new(effect, color, d.pid, scene) {
                     Ok(a) => a,
                     Err(e) => {
                         let _ = ready.send(Err(e));
                         return;
                     }
                 };
+                let tick = start.elapsed().as_millis() as u64 / FRAME_MS;
+                let mut initial =
+                    match animator.sample((tick * FRAME_MS) as f64 / 1000., phase(tick, speed)) {
+                        Ok(frame) => Some(frame),
+                        Err(e) => {
+                            let _ = ready.send(Err(e));
+                            return;
+                        }
+                    };
+                if ready.send(Ok(())).is_err() || begin.recv().is_err() {
+                    return;
+                }
+                if synapse_active() {
+                    let _ = ready.send(Err("Synapse or Chroma started.".into()));
+                    return;
+                }
                 let mut stream = match Stream::start(&d) {
                     Ok(stream) => stream,
                     Err(e) => {
@@ -111,9 +215,20 @@ impl Clock {
                         stream.yield_to_synapse();
                         Err("Synapse or Chroma started.".to_string())
                     } else {
-                        animator
-                            .sample((tick * FRAME_MS) as f64 / 1000., phase(tick, speed))
-                            .and_then(|frame| stream.draw(frame))
+                        // Avoid capturing any inputs on reconnect retries. The
+                        // normal draw still checks the slot right before writing.
+                        let ready = if waiting { stream.ready() } else { Ok(true) };
+                        ready.and_then(|connected| {
+                            if !connected {
+                                return Ok(false);
+                            }
+                            let frame = match initial.take() {
+                                Some(frame) => frame,
+                                None => animator
+                                    .sample((tick * FRAME_MS) as f64 / 1000., phase(tick, speed))?,
+                            };
+                            stream.draw(frame)
+                        })
                     };
                     if first {
                         if frame != Ok(true) {
@@ -133,6 +248,7 @@ impl Clock {
                         ctx.request_repaint();
                         return;
                     } else if frame == Ok(false) {
+                        animator.pause();
                         if !waiting {
                             waiting = true;
                             *epoch.lock().unwrap() = None;
@@ -144,9 +260,12 @@ impl Clock {
                                 .send(Event::MouseLink(d.key.clone(), super::MouseLink::Paused));
                             ctx.request_repaint();
                         }
-                        if !matches!(
-                            rx.recv_timeout(Duration::from_secs(2)),
-                            Err(mpsc::RecvTimeoutError::Timeout)
+                        if !wait(
+                            &rx,
+                            Duration::from_secs(2),
+                            &mut stream,
+                            &mut animator,
+                            &epoch,
                         ) {
                             return;
                         }
@@ -165,7 +284,13 @@ impl Clock {
                             events.send(Event::MouseLink(d.key.clone(), super::MouseLink::Resumed));
                         ctx.request_repaint();
                     }
-                    let next = Duration::from_millis((tick + 1) * FRAME_MS);
+                    if epoch.lock().unwrap().is_none() {
+                        count.store(0, std::sync::atomic::Ordering::Relaxed);
+                        *epoch.lock().unwrap() = Some(Instant::now());
+                    }
+                    let next = Duration::from_millis(
+                        tick * FRAME_MS + if animator.still() { 1000 } else { FRAME_MS },
+                    );
                     let previous = count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     if let Some(since) = report
                         && since.elapsed() >= Duration::from_secs(8)
@@ -177,9 +302,12 @@ impl Clock {
                         );
                         report = None;
                     }
-                    if !matches!(
-                        rx.recv_timeout(next.saturating_sub(start.elapsed())),
-                        Err(mpsc::RecvTimeoutError::Timeout)
+                    if !wait(
+                        &rx,
+                        next.saturating_sub(start.elapsed()),
+                        &mut stream,
+                        &mut animator,
+                        &epoch,
                     ) {
                         return;
                     }
@@ -187,20 +315,22 @@ impl Clock {
             })
             .map_err(|e| e.to_string())?;
         let clock = Self {
-            stop,
+            commands,
             worker: Some(worker),
-            mode: (effect, color),
+            mode: studio.is_none().then_some((effect, color)),
+            studio,
+            effect_speed,
             speed: (effect == Effect::Wave).then_some(speed),
             frames,
             since,
         };
-        result.recv().map_err(|e| e.to_string())??;
+        handoff(&result, permit, release_previous)?;
         Ok(clock)
     }
 }
 impl Drop for Clock {
     fn drop(&mut self) {
-        let _ = self.stop.send(());
+        let _ = self.commands.send(Command::Stop);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -218,7 +348,14 @@ fn firefly_timed_wave() {
     let device = devices.next().unwrap();
     assert!(devices.next().is_none());
     let (tx, events) = mpsc::channel();
-    let clock = Clock::start(device, &Change::TimedWave(50), tx, egui::Context::default()).unwrap();
+    let clock = Clock::start(
+        device,
+        &Change::TimedWave(50),
+        tx,
+        egui::Context::default(),
+        || {},
+    )
+    .unwrap();
     thread::sleep(Duration::from_secs(8));
     if let Ok(Event::WaveStopped(_, reason)) = events.try_recv() {
         panic!("{reason}");
@@ -241,4 +378,37 @@ fn default_wave_takes_two_seconds_even_when_frames_are_skipped() {
     assert_eq!(phase(25, 75), 0.75);
     assert_eq!(phase(25, 100), 0.);
     assert_eq!(phase(100, 25), 0.);
+}
+
+#[test]
+fn unavailable_studio_input_preserves_previous_stream() {
+    let (ready, result) = mpsc::channel();
+    let (permit, begin) = mpsc::channel();
+    ready.send(Err("Playback unavailable".to_owned())).unwrap();
+    let error = handoff(&result, permit, || panic!("Dropped active stream")).unwrap_err();
+    assert_eq!(error, "Playback unavailable");
+    assert!(begin.recv().is_err());
+}
+
+#[test]
+fn handoff_releases_before_first_write_and_requires_device_ack() {
+    for ack in [Ok(()), Err("Device unavailable".to_owned())] {
+        let (ready, result) = mpsc::channel();
+        let (permit, begin) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        let expected = ack.clone();
+        let worker = thread::spawn(move || {
+            ready.send(Ok(())).unwrap();
+            begin.recv().unwrap();
+            released
+                .try_recv()
+                .expect("Two streams could write at once");
+            ready.send(ack).unwrap();
+        });
+        assert_eq!(
+            handoff(&result, permit, || release.send(()).unwrap()),
+            expected
+        );
+        worker.join().unwrap();
+    }
 }

@@ -1,5 +1,5 @@
 #Requires -Version 7.0
-param([switch]$ApplyWaveDefaults,[switch]$SaveWaveProfile)
+param([switch]$ApplyWaveDefaults,[switch]$SaveWaveProfile,[switch]$StartInTray)
 $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 try {
@@ -80,6 +80,7 @@ public static class EmeraldPackage {
         $launch = @{}
         if ($ApplyWaveDefaults) { $launch.ArgumentList = '--apply-wave-defaults' }
         if ($ApplyWaveDefaults -and $SaveWaveProfile) { $launch.ArgumentList = '--apply-wave-defaults --save-wave-profile' }
+        if ($StartInTray) { $launch.ArgumentList = ("$($launch.ArgumentList) --start-in-tray").Trim() }
         $app = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -PassThru @launch
         if (-not $app.WaitForInputIdle(10000) -or $app.WaitForExit(900)) {
             throw 'Update installed, but Emerald startup was not confirmed.'

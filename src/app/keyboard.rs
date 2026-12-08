@@ -1,10 +1,14 @@
 use super::*;
 use crate::keyboard::{
-    Config, GamingMode, MAX_PAIRS, NUM_ENTER, snap_supported, source_supported, supported_key,
+    Assignment, Config, GamingMode, MAX_PAIRS, MouseAction, NUM_ENTER, snap_supported,
+    source_supported, supported_key,
 };
 
 const DEFAULT_KEY: u16 = u16::MAX;
 use crate::keyboard::{KEY_COLUMNS, KEY_ROWS};
+#[path = "keyboard_bindings.rs"]
+mod bindings;
+use bindings::{Category, binding_summary};
 
 #[derive(Clone, Copy, Default)]
 enum Layer {
@@ -14,19 +18,21 @@ enum Layer {
 }
 
 impl Layer {
-    fn assignments(self, config: &Config) -> &BTreeMap<u16, u16> {
+    fn assignments(self, config: &Config) -> &BTreeMap<u16, Assignment> {
         match self {
             Self::Standard => &config.standard,
             Self::Hypershift => &config.hypershift,
         }
     }
 
-    fn assign(self, config: &mut Config, source: u16, output: u16) {
+    fn assign(self, config: &mut Config, source: u16, output: Assignment) {
         let keys = match self {
             Self::Standard => &mut config.standard,
             Self::Hypershift => &mut config.hypershift,
         };
-        if output == DEFAULT_KEY || matches!(self, Self::Standard) && source == output {
+        if output == Assignment::Key(DEFAULT_KEY)
+            || matches!(self, Self::Standard) && output == Assignment::Key(source)
+        {
             keys.remove(&source);
         } else {
             keys.insert(source, output);
@@ -46,6 +52,7 @@ impl Layer {
 struct Editor {
     layer: Layer,
     selected: u16,
+    choosing: Option<Category>,
 }
 
 impl Default for Editor {
@@ -53,6 +60,7 @@ impl Default for Editor {
         Self {
             layer: Layer::Standard,
             selected: u16::from(b'A'),
+            choosing: None,
         }
     }
 }
@@ -91,6 +99,7 @@ impl App {
         if let Some(index) = self.keyboard_segments(u, tabs, "assignment layer", &options, current)
         {
             edit.layer = [Layer::Standard, Layer::Hypershift][index];
+            edit.choosing = None;
         }
 
         let board = Rect::from_center_size(layout.center_at(317.), vec2(width, 228. * s));
@@ -129,11 +138,12 @@ impl App {
                 u.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 if response.clicked() {
                     edit.selected = key;
+                    edit.choosing = None;
                 }
                 let name = key_name(key);
                 let tooltip = assignments.get(&key).map_or_else(
                     || name.clone(),
-                    |value| format!("{name} → {}", key_name(*value)),
+                    |value| format!("{name} → {}", binding_summary(value)),
                 );
                 response.on_hover_text(tooltip);
             } else {
@@ -160,85 +170,143 @@ impl App {
         editor.style_mut().spacing.interact_size.y = (28. * s).max(23.);
         editor.spacing_mut().item_spacing = vec2(8., (5. * s).max(4.));
         let key_size = (14. * s).max(12.);
-        let half = (inner.width() - 38.) * 0.5;
-        let is_hypershift = matches!(edit.layer, Layer::Hypershift);
-        let title_text = if is_hypershift {
-            "Hypershift assignment"
-        } else {
-            "Key assignment"
-        };
-        editor.heading(RichText::new(title_text).font(bold((17. * s).max(14.))));
+        let shifted = matches!(edit.layer, Layer::Hypershift);
         editor.horizontal(|u| {
+            u.heading(RichText::new("Key assignment").font(bold((17. * s).max(14.))));
+            if shifted {
+                u.with_layout(egui::Layout::right_to_left(Align::Center), |u| {
+                    if let Some(key) = key_picker(
+                        u,
+                        "layer trigger",
+                        "Hold to use Hypershift",
+                        (inner.width() * 0.31).min(150.),
+                        cfg.layer_key,
+                        &[],
+                        |key| {
+                            physical_key(key)
+                                && !cfg.standard.contains_key(&key)
+                                && !cfg.hypershift.contains_key(&key)
+                        },
+                    ) {
+                        cfg.layer_key = key;
+                    }
+                    field_label(u, "Hold for Hypershift", key_size);
+                });
+            }
+        });
+
+        let width = inner.width() - 16.;
+        let mut hint = None;
+        editor.horizontal_top(|u| {
             u.vertical(|u| {
                 field_label(u, "Key", key_size);
-                if let Some(key) =
-                    key_picker(u, "source", "Key", half, edit.selected, &[], physical_key)
-                {
-                    edit.selected = key;
-                }
-            });
-            let (_, arrow) = u.allocate_space(vec2(20., (45. * s).max(40.)));
-            glyph(&p, arrow.center() + vec2(0., 9.), 0xE72A, 14., MUTED);
-            u.vertical(|u| {
-                field_label(u, "Sends", key_size);
-                let output = edit
-                    .layer
-                    .assignments(&cfg)
-                    .get(&edit.selected)
-                    .copied()
-                    .unwrap_or(DEFAULT_KEY);
-                let mut special = [(DEFAULT_KEY, "Default"), (0, "Disabled")];
-                if is_hypershift {
-                    special[0].1 = "Use Standard";
-                }
-                let layer_reserved =
-                    edit.selected == cfg.layer_key && (is_hypershift || !cfg.hypershift.is_empty());
-                let layer_conflict = is_hypershift && cfg.standard.contains_key(&cfg.layer_key);
-                u.add_enabled_ui(!layer_reserved && !layer_conflict, |u| {
-                    if let Some(key) =
-                        key_picker(u, "output", "Sends", half, output, &special, |_| true)
-                    {
-                        edit.layer.assign(&mut cfg, edit.selected, key);
-                    }
-                });
-            });
-        });
-        if is_hypershift {
-            editor.horizontal(|u| {
-                field_label(u, "Hold to use Hypershift", key_size);
                 if let Some(key) = key_picker(
                     u,
-                    "layer trigger",
-                    "Hold to use Hypershift",
-                    half.min(150.),
-                    cfg.layer_key,
+                    "source",
+                    "Key",
+                    width * 0.23,
+                    edit.selected,
                     &[],
-                    |key| {
-                        physical_key(key)
-                            && !cfg.standard.contains_key(&key)
-                            && !cfg.hypershift.contains_key(&key)
-                    },
+                    physical_key,
                 ) {
-                    cfg.layer_key = key;
+                    edit.selected = key;
+                    edit.choosing = None;
                 }
             });
-        } else {
-            field_label(
-                &mut editor,
-                "Select a key on the keyboard or from the list.",
-                key_size,
-            );
-        }
-        let hint =
-            if edit.selected == cfg.layer_key && (is_hypershift || !cfg.hypershift.is_empty()) {
-                Some("This key is the Hypershift trigger.")
-            } else if is_hypershift && cfg.standard.contains_key(&cfg.layer_key) {
-                Some("Choose a trigger without a Standard assignment.")
-            } else {
-                None
-            };
+            let current = edit.layer.assignments(&cfg).get(&edit.selected).cloned();
+            let saved = Category::of(current.as_ref());
+            let mut category = edit.choosing.unwrap_or(saved);
+            if edit.selected == cfg.layer_key && (shifted || !cfg.hypershift.is_empty()) {
+                hint = Some("This key activates Hypershift.");
+            } else if shifted && cfg.standard.contains_key(&cfg.layer_key) {
+                hint = Some("Choose a trigger without a Standard assignment.");
+            }
+            if hint.is_some() {
+                u.disable();
+            }
+            let mut new = None;
+            u.vertical(|u| {
+                field_label(u, "Assignment", key_size);
+                u.set_width(width * 0.38);
+                let picker = ComboBox::from_id_salt("action category")
+                    .width(width * 0.38)
+                    .truncate()
+                    .selected_text(RichText::new(category.label(shifted)).color(ICE))
+                    .show_ui(u, |u| {
+                        for option in Category::ALL {
+                            if u.selectable_value(&mut category, option, option.label(shifted))
+                                .clicked()
+                            {
+                                edit.choosing = (option != saved).then_some(option);
+                                match option {
+                                    Category::Default => new = Some(Assignment::Key(DEFAULT_KEY)),
+                                    Category::Disabled => new = Some(Assignment::Key(0)),
+                                    _ => (),
+                                }
+                            }
+                        }
+                    })
+                    .response;
+                let label = category.label(shifted);
+                picker.widget_info(|| {
+                    WidgetInfo::labeled(
+                        WidgetType::ComboBox,
+                        u.is_enabled(),
+                        format!("Assignment · {label}"),
+                    )
+                });
+                picker.on_hover_text(label);
+            });
+            let current = current.as_ref().filter(|_| category == saved);
+            if let Some(label) = category.target_label() {
+                u.vertical(|u| {
+                    let width = width * 0.39;
+                    u.set_width(width);
+                    field_label(u, label, key_size);
+                    new = self.binding_picker(u, width, category, current, draft);
+                });
+                if hint.is_none() && new.is_none() {
+                    hint = match category {
+                        Category::Macro if self.prefs.macros.is_empty() => {
+                            Some("Save a macro on the Macros page first.")
+                        }
+                        Category::Profile if self.prefs.profiles.is_empty() => {
+                            Some("Save a profile on the Profiles page first.")
+                        }
+                        _ if current.is_none() => {
+                            Some("Choose a target to change this assignment.")
+                        }
+                        _ => None,
+                    };
+                }
+            }
+            if let Some(binding) = new {
+                edit.layer.assign(&mut cfg, edit.selected, binding);
+                edit.choosing = None;
+            }
+        });
         if let Some(hint) = hint {
             editor.label(RichText::new(hint).size(key_size).color(ORANGE));
+        } else {
+            let current = edit.layer.assignments(&cfg).get(&edit.selected);
+            let note = match current {
+                Some(Assignment::Profile(_)) => {
+                    "Release to apply saved settings to connected devices."
+                }
+                Some(Assignment::Macro(_)) => {
+                    "Release to play once. Global shortcuts can stay off."
+                }
+                Some(Assignment::Mouse(_)) => "Hold for a button press. Scroll moves one notch.",
+                Some(Assignment::Effect(Effect::Ambient, _)) => {
+                    "Release to sample your primary display for keyboard lighting."
+                }
+                Some(Assignment::Effect(Effect::Ripple, _)) => {
+                    "Release to use Windows input for the keyboard’s Ripple effect."
+                }
+                Some(Assignment::Effect(_, _)) => "Release to change BlackWidow lighting.",
+                _ => "Select a key on the keyboard or from the list.",
+            };
+            field_label(&mut editor, note, key_size);
         }
 
         u.data_mut(|data| data.insert_temp(id, edit));
@@ -276,21 +344,65 @@ impl App {
                     "Applies to all keyboards while the Elite is connected. Starts off each time Emerald opens.",
                     font,
                 );
+                let active = self.keyboard_runtime.active();
                 let status = self.keyboard_runtime.status();
-                if !cfg.enabled && !self.keyboard_runtime.active()
-                    && (cfg.remaps_enabled || cfg.snap_enabled || cfg.gaming != GamingMode::Off) {
-                    u.label(RichText::new("Turn on software controls to use these rules.").size(font).color(ORANGE));
-                } else if !status.is_empty() && (cfg.enabled || self.keyboard_runtime.active()) {
+                if !cfg.snap_enabled
+                    && !cfg.enabled
+                    && !active
+                    && (cfg.remaps_enabled || cfg.gaming != GamingMode::Off)
+                {
+                    u.label(
+                        RichText::new("Turn on software controls to use these rules.")
+                            .size(font)
+                            .color(ORANGE),
+                    );
+                } else if active || !cfg.snap_enabled && cfg.enabled {
                     u.label(
                         RichText::new(status)
                             .size(font)
-                            .color(if self.keyboard_runtime.active() { ACC } else { MUTED }),
+                            .color(if active { ACC } else { MUTED }),
                     );
                 }
                 field_label(u, "Ctrl + Shift + Esc stops software controls.", font);
                 switch_row(u, "Use key assignments", &mut cfg.remaps_enabled, s);
 
                 u.spacing_mut().item_spacing.y = (8. * s).max(6.);
+                section(u, "Snap Tap", s);
+                let row = switch_row(u, "Prioritize the latest key", &mut cfg.snap_enabled, s);
+                u.interact(row, u.id().with("Snap Tap help"), Sense::hover())
+                    .on_hover_text("Takes effect when both keys in a pair are held.");
+                let snap_message = match snap_status(&cfg, &self.prefs.keyboard, active) {
+                    SnapStatus::SoftwareOff => {
+                        u.label(
+                            RichText::new("Snap Tap is inactive while software controls are off.")
+                                .size(font)
+                                .color(ORANGE),
+                        );
+                        let width = u.available_width().min((172. * s).max(155.));
+                        let (_, button) = u.allocate_space(vec2(width, (34. * s).max(29.)));
+                        if action(u, button, "Enable for this session", false, true) {
+                            cfg.enabled = true;
+                        }
+                        field_label(
+                            u,
+                            "Enables all configured keyboard rules for this session.",
+                            font,
+                        );
+                        None
+                    }
+                    SnapStatus::Pending => {
+                        Some(("Select Apply changes to update Snap Tap.", ORANGE))
+                    }
+                    SnapStatus::Empty => Some(("Add a key pair to use Snap Tap.", ORANGE)),
+                    SnapStatus::Starting => Some((status, MUTED)),
+                    SnapStatus::Active => Some(("Snap Tap is active.", ACC)),
+                    SnapStatus::Hidden => None,
+                };
+                if let Some((message, color)) = snap_message {
+                    u.label(RichText::new(message).size(font).color(color));
+                }
+                u.scope(|u| snap_pairs(u, &mut cfg, s));
+
                 section(u, "Gaming Mode", s);
                 let mode = match cfg.gaming {
                     GamingMode::Off => 0,
@@ -317,15 +429,6 @@ impl App {
                     u.checkbox(&mut cfg.block_alt_f4, RichText::new("Block Alt + F4").size(font));
                 });
 
-                section(u, "Snap Tap", s);
-                let row = switch_row(u, "Prioritize the latest key", &mut cfg.snap_enabled, s);
-                u.interact(
-                    row,
-                    u.id().with("Snap Tap help"),
-                    Sense::hover(),
-                )
-                .on_hover_text("Takes effect when both keys in a pair are held.");
-                snap_pairs(u, &mut cfg, s);
                 u.add_space(5. * s);
             });
         if cfg != previous {
@@ -460,6 +563,55 @@ fn switch_row(u: &mut Ui, name: &str, on: &mut bool, scale: f32) -> Rect {
 
 fn field_label(u: &mut Ui, text: &str, size: f32) {
     u.label(RichText::new(text).size(size).color(MUTED));
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SnapStatus {
+    Hidden,
+    SoftwareOff,
+    Pending,
+    Empty,
+    Starting,
+    Active,
+}
+
+fn snap_status(draft: &Config, applied: &Config, active: bool) -> SnapStatus {
+    if draft.snap_enabled && !draft.enabled && !applied.enabled {
+        SnapStatus::SoftwareOff
+    } else if (draft.snap_enabled || applied.snap_enabled)
+        && (draft.snap_enabled != applied.snap_enabled
+            || draft.enabled != applied.enabled
+            || draft.snap_pairs != applied.snap_pairs)
+    {
+        SnapStatus::Pending
+    } else if !draft.snap_enabled {
+        SnapStatus::Hidden
+    } else if draft.snap_pairs.is_empty() {
+        SnapStatus::Empty
+    } else if active {
+        SnapStatus::Active
+    } else {
+        SnapStatus::Starting
+    }
+}
+
+#[test]
+fn saved_snap_tap_requires_session_enable_and_apply() {
+    let mut saved = Config {
+        snap_enabled: true,
+        ..Config::default()
+    };
+    let mut draft = saved.clone();
+    assert_eq!(snap_status(&draft, &saved, false), SnapStatus::SoftwareOff);
+    draft.enabled = true;
+    assert_eq!(snap_status(&draft, &saved, false), SnapStatus::Pending);
+    saved.clone_from(&draft);
+    assert_eq!(snap_status(&draft, &saved, false), SnapStatus::Starting);
+    assert_eq!(snap_status(&draft, &saved, true), SnapStatus::Active);
+    draft.enabled = false;
+    assert_eq!(snap_status(&draft, &saved, true), SnapStatus::Pending);
+    draft.snap_enabled = false;
+    assert_eq!(snap_status(&draft, &saved, true), SnapStatus::Pending);
 }
 
 fn snap_pairs(u: &mut Ui, cfg: &mut Config, scale: f32) {
@@ -642,6 +794,7 @@ fn key_picker(
 
 fn key_name(key: u16) -> String {
     let label = match key {
+        DEFAULT_KEY => "Choose key…",
         0 => "Disabled",
         0x08 => "Backspace",
         0x09 => "Tab",

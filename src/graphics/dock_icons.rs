@@ -1,4 +1,4 @@
-use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
+use egui::{Color32, Painter, Pos2, Rect, Stroke, pos2, vec2};
 
 /// Draws the charging dock or the original three-port headset stand as a scalable outline.
 pub fn dock(p: &Painter, center: Pos2, size: f32, ink: Color32, stand: bool) {
@@ -31,68 +31,54 @@ impl DockIcon<'_> {
     fn point(&self, point: Pos2) -> Pos2 {
         self.origin + point.to_vec2() * self.scale
     }
-
-    fn line(&self, points: Vec<Pos2>, stroke: Stroke) {
-        self.painter.add(Shape::line(
-            points.into_iter().map(|point| self.point(point)).collect(),
-            stroke,
-        ));
-    }
-
-    fn body(&self, points: Vec<Pos2>) {
-        self.painter.add(Shape::convex_polygon(
-            points.into_iter().map(|point| self.point(point)).collect(),
-            INTERIOR,
-            self.stroke,
-        ));
-    }
 }
 
-fn curve(points: &mut Vec<Pos2>, first: Pos2, second: Pos2, end: Pos2) {
-    let start = points[points.len() - 1];
-    for step in 1..=10 {
-        let t = step as f32 / 10.0;
-        let left = start.lerp(first, t).lerp(first.lerp(second, t), t);
-        let right = first.lerp(second, t).lerp(second.lerp(end, t), t);
-        points.push(left.lerp(right, t));
-    }
+const DOCK_RADIUS: f32 = 5.8;
+const DOCK_HALF_STRAIGHT: f32 = 5.0;
+
+// Intersect a ray with the capsule so Studio zones follow the same outline.
+pub(crate) fn dock_face(angle: f32) -> Pos2 {
+    let (sin, cos) = angle.sin_cos();
+    let distance = if DOCK_RADIUS * sin.abs() <= DOCK_HALF_STRAIGHT * cos.abs() {
+        DOCK_RADIUS / cos.abs()
+    } else {
+        DOCK_HALF_STRAIGHT * sin.abs()
+            + (DOCK_RADIUS.powi(2) - (DOCK_HALF_STRAIGHT * cos).powi(2)).sqrt()
+    };
+    pos2(12.0 + distance * cos, 12.0 + distance * sin)
 }
 
-// The front/upper view shows the flared base, its light strip and the raised charging face.
 fn mouse_dock(icon: &DockIcon<'_>) {
-    let mut body = vec![pos2(8.1, 6.5)];
-    curve(&mut body, pos2(9.0, 4.5), pos2(10.6, 3.6), pos2(12.0, 3.6));
-    curve(&mut body, pos2(13.4, 3.6), pos2(15.0, 4.5), pos2(15.9, 6.5));
-    body.push(pos2(20.2, 15.3));
-    curve(
-        &mut body,
-        pos2(21.0, 17.0),
-        pos2(21.2, 18.6),
-        pos2(20.1, 19.5),
+    let center = icon.point(pos2(12., 12.));
+    let radius = DOCK_RADIUS * icon.scale;
+    let pixel = 1. / icon.painter.ctx().pixels_per_point();
+    let outline = Stroke::new(icon.scale.max(pixel), icon.stroke.color);
+    let ring = Stroke::new((0.84 * icon.scale).max(pixel), icon.stroke.color);
+    let face = Rect::from_center_size(
+        center,
+        vec2(2. * radius, 2. * (DOCK_HALF_STRAIGHT * icon.scale + radius)),
     );
-    curve(
-        &mut body,
-        pos2(17.7, 21.7),
-        pos2(6.3, 21.7),
-        pos2(3.9, 19.5),
-    );
-    curve(&mut body, pos2(2.8, 18.6), pos2(3.0, 17.0), pos2(3.8, 15.3));
-    icon.body(body);
+    icon.painter
+        .rect(face, radius, INTERIOR, outline, egui::StrokeKind::Middle);
+    let badge = center - vec2(0., DOCK_HALF_STRAIGHT * icon.scale);
+    icon.painter.circle_stroke(badge, 3.25 * icon.scale, ring);
 
-    let mut seam = vec![pos2(3.4, 16.7)];
-    curve(
-        &mut seam,
-        pos2(5.1, 19.4),
-        pos2(18.9, 19.4),
-        pos2(20.6, 16.7),
-    );
-    icon.line(seam, icon.stroke);
-
-    icon.painter.add(Shape::ellipse_stroke(
-        icon.point(pos2(12.0, 9.3)),
-        vec2(3.2, 2.75) * icon.scale,
-        icon.stroke,
-    ));
+    let mut bolt = egui::Mesh::default();
+    for point in [
+        pos2(14.6, 6.1),
+        pos2(8.4, 11.6),
+        pos2(11.4, 11.6),
+        pos2(9.4, 15.5),
+        pos2(15.6, 10.0),
+        pos2(12.6, 10.0),
+    ] {
+        bolt.colored_vertex(
+            badge + (point - pos2(12., 10.8)) * (0.43 * icon.scale),
+            icon.stroke.color,
+        );
+    }
+    bolt.indices.extend([0, 1, 2, 0, 2, 5, 5, 2, 3, 5, 3, 4]);
+    icon.painter.add(bolt);
 }
 
 // Vector strokes from assets/headset-stand.svg, in its original viewBox.

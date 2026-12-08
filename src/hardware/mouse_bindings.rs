@@ -302,7 +302,7 @@ impl Buttons {
             return Some("Standard left click is protected.");
         }
         let Some(binding) = self.binding(slot, shift) else {
-            return Some("Wake the mouse and refresh to read this assignment.");
+            return Some("Wake the mouse to read this assignment.");
         };
         match Action::decode(binding.original) {
             Action::Custom(_) => Some("This custom assignment is protected. Edit it in Synapse."),
@@ -379,7 +379,7 @@ fn get(s: &Session, profile: u8, slot: u8, shift: bool) -> Result<Block, String>
 
 fn check_profile(current: u8, expected: u8) -> Result<(), String> {
     if !(1..=5).contains(&expected) || current != expected {
-        return Err("The active mouse profile changed. Refresh before editing.".into());
+        return Err("The active mouse profile changed. Wait for the assignments to update.".into());
     }
     Ok(())
 }
@@ -404,7 +404,7 @@ fn snapshot(s: &Session) -> Result<Buttons, String> {
                 Err(_) => {
                     failed += 1;
                     buttons.note =
-                        "Some assignments could not be read. Wake the mouse and refresh.".into();
+                        "Some assignments could not be read. Move the mouse to wake it.".into();
                     if failed == 4 {
                         break 'scan;
                     }
@@ -416,7 +416,7 @@ fn snapshot(s: &Session) -> Result<Buttons, String> {
     Ok(buttons)
 }
 
-/// Run on opening Customize or explicit refresh. Avoid querying the 26
+/// Run while Customize is visible. Avoid querying the 26
 /// mappings with every battery poll or synchronous discovery.
 pub(super) fn read(device: &Device, endpoints: &[HidEndpoint]) -> Buttons {
     if device.kind != Kind::Mouse || !matches!(device.pid, 0xaa | 0xab) {
@@ -469,14 +469,16 @@ fn apply_checked(
     let stored = read(p, slot, shift)?;
     check_profile(profile()?, p)?;
     if stored != live {
-        return Err("Live and onboard assignments differ. Close Synapse and refresh.".into());
+        return Err("Live and onboard assignments differ. Close Synapse and wait for the updated assignments.".into());
     }
     // Retrying an already applied edit must never flash the mouse again.
     if Action::decode(stored) == action {
         return Ok(());
     }
     if stored != original {
-        return Err("The assignment changed since it was read. Refresh before editing.".into());
+        return Err(
+            "The assignment changed since it was read. Wait for the assignments to update.".into(),
+        );
     }
     write(&args(p, slot, shift, desired))?;
     let stored = read(p, slot, shift)?;
@@ -484,10 +486,10 @@ fn apply_checked(
     let unchanged = read(p, slot, !shift)? == other;
     check_profile(profile()?, p)?;
     if !unchanged {
-        return Err("The other button layer changed during Apply. Refresh both layers.".into());
+        return Err("The other button layer changed during Apply. Check both assignments before trying again.".into());
     }
     if Action::decode(stored) != action || Action::decode(live) != action {
-        return Err("The mouse did not confirm the live and saved assignment. Refresh.".into());
+        return Err("The mouse did not confirm the live and saved assignment. Check the current assignment before trying again.".into());
     }
     Ok(())
 }

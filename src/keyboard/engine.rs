@@ -4,6 +4,26 @@ use super::*;
 struct Held {
     target: usize,
     order: u64,
+    command_layer: Option<bool>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Target {
+    Output(usize),
+    Wheel(MouseAction),
+    Command(bool),
+}
+
+impl Target {
+    fn new(binding: &Assignment, shifted: bool) -> Self {
+        match binding {
+            Assignment::Key(key) => Self::Output(*key as usize),
+            Assignment::Mouse(action) => action
+                .button()
+                .map_or(Self::Wheel(*action), |key| Self::Output(key as usize)),
+            _ => Self::Command(shifted),
+        }
+    }
 }
 
 /// One input can change at most two outputs. Zero means no transition.
@@ -12,6 +32,8 @@ pub(super) enum Action {
     Pass,
     Block,
     Send { up: usize, down: usize },
+    Wheel(MouseAction),
+    Command { source: u16, shifted: bool },
     Stop,
 }
 
@@ -19,8 +41,8 @@ pub(super) enum Action {
 /// event path. A key's output is chosen on its initial down, through repeats
 /// and up, even when Hypershift or Gaming Mode changes in the meantime.
 pub(super) struct Engine {
-    base: [usize; COUNT],
-    shifted: [usize; COUNT],
+    base: [Target; COUNT],
+    shifted: [Target; COUNT],
     layer: usize,
     peer: [usize; COUNT],
     pub watched: [bool; COUNT],
@@ -36,29 +58,32 @@ pub(super) struct Engine {
 impl Engine {
     /// Only constructed from a validated config.
     pub fn new(config: &Config) -> Self {
-        let mut base = std::array::from_fn(|key| key);
+        let mut base = std::array::from_fn(Target::Output);
         let mut watched = [false; COUNT];
         let mut layer = 0;
         if config.remaps_enabled {
-            for (&from, &to) in &config.standard {
-                base[from as usize] = to as usize;
+            for (&from, to) in &config.standard {
+                base[from as usize] = Target::new(to, false);
             }
             if !config.hypershift.is_empty() {
                 layer = config.layer_key as usize;
-                base[layer] = 0;
+                base[layer] = Target::Output(0);
             }
         }
         let mut shifted = base;
         if layer != 0 {
-            for (&from, &to) in &config.hypershift {
-                shifted[from as usize] = to as usize;
+            for (&from, to) in &config.hypershift {
+                shifted[from as usize] = Target::new(to, true);
             }
         }
         for key in 1..COUNT {
-            if key != base[key] || key != shifted[key] {
-                watched[key] = true;
-                watched[base[key]] = true;
-                watched[shifted[key]] = true;
+            for target in [base[key], shifted[key]] {
+                if target != Target::Output(key) {
+                    watched[key] = true;
+                    if let Target::Output(output) = target {
+                        watched[output] = true;
+                    }
+                }
             }
         }
         watched[0] = false;
@@ -137,7 +162,10 @@ impl Engine {
         let held = self.held[key];
         if held.order != 0 {
             // Autorepeat never changes Snap Tap priority.
-            if !self.active[held.target] || self.blocked(held.target, gaming, alt) {
+            if held.target <= VK_XBUTTON2 as usize
+                || !self.active[held.target]
+                || self.blocked(held.target, gaming, alt)
+            {
                 return Action::Block;
             }
             return if held.target == key {
@@ -149,19 +177,23 @@ impl Engine {
                 }
             };
         }
-        let mut target = if self.held[self.layer].order != 0 {
+        let binding = if self.held[self.layer].order != 0 {
             self.shifted[key]
         } else {
             self.base[key]
         };
-        if self.blocked(target, gaming, alt) {
-            target = 0;
-        }
         self.order += 1;
-        self.held[key] = Held {
-            target,
-            order: self.order,
+        self.held[key].order = self.order;
+        let target = match binding {
+            Target::Output(k) if !self.blocked(k, gaming, alt) => k,
+            Target::Output(_) => 0,
+            Target::Wheel(action) => return Action::Wheel(action),
+            Target::Command(layer) => {
+                self.held[key].command_layer = Some(layer);
+                return Action::Block;
+            }
         };
+        self.held[key].target = target;
         if target == 0 {
             return Action::Block;
         }
@@ -196,6 +228,12 @@ impl Engine {
             return Action::Pass; // Includes releases of keys pressed before activation.
         }
         let target = held.target;
+        if let Some(shifted) = held.command_layer {
+            return Action::Command {
+                source: key as u16,
+                shifted,
+            };
+        }
         if target == 0 {
             return Action::Block;
         }

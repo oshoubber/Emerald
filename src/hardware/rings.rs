@@ -81,7 +81,6 @@ pub fn point(pid: u16, led: usize, u: f32) -> Point {
     }
 }
 
-const LIFE: f32 = 2.0;
 #[derive(Default, Clone, Copy)]
 pub struct Rings {
     origins: [Point; 24],
@@ -96,39 +95,54 @@ impl Rings {
         self.origins[0] = p;
         self.ages[0] = 0.;
     }
+    #[cfg(test)]
     pub fn advance(&mut self, dt: f32) {
+        self.advance_until(dt, 2.);
+    }
+    pub fn advance_until(&mut self, dt: f32, life: f32) {
         for age in &mut self.ages[..self.len] {
             *age += dt;
         }
-        while self.len > 0 && self.ages[self.len - 1] >= LIFE {
+        while self.len > 0 && self.ages[self.len - 1] >= life {
             self.len -= 1;
             self.origins[self.len] = [0.; 2];
             self.ages[self.len] = 0.;
         }
     }
     pub fn level(&self, p: Point) -> f32 {
+        self.ripple(p, 1., 1.)
+    }
+    pub fn ripple(&self, p: Point, speed: f32, width: f32) -> f32 {
         (0..self.len)
-            .map(|i| ring(p, self.origins[i], self.ages[i]))
+            .map(|i| band(p, self.origins[i], self.ages[i] * speed, width))
             .fold(0., f32::max)
+    }
+    pub fn reactive(&self, key: Option<Point>, speed: f32) -> f32 {
+        (0..self.len)
+            .find(|&i| key.is_none_or(|p| p == self.origins[i]))
+            .map_or(0., |i| (1. - self.ages[i] * speed).max(0.).powi(2))
     }
 }
 pub fn ring(p: Point, origin: Point, age: f32) -> f32 {
+    band(p, origin, age, 1.)
+}
+pub fn band(p: Point, origin: Point, age: f32, width: f32) -> f32 {
     let distance = ((p[0] - origin[0]).powi(2) + (p[1] - origin[1]).powi(2)).sqrt();
     let radius = (age - 0.05).max(0.) * 13.;
     let delta = distance - radius;
-    let strength = (1. - delta.abs() / if delta < 0. { 2.6 } else { 1.15 }).clamp(0., 1.);
+    let strength = (1. - delta.abs() / (width * if delta < 0. { 2.6 } else { 1.15 })).clamp(0., 1.);
     strength * strength * (3. - 2. * strength) * (1. - 0.32 * age).max(0.)
 }
 
 // Sampling is independent of the six-row HID transfer. No callbacks intercept
-// system input. Only the active keyboard Ripple effect owns this worker.
+// system input. Only active keyboard Ripple or Studio Reactive uses a worker.
 pub struct Keys {
     rings: Arc<Mutex<Rings>>,
     stop: mpsc::Sender<()>,
     worker: Option<thread::JoinHandle<()>>,
 }
 impl Keys {
-    pub fn start() -> Result<Self, String> {
+    pub fn start(life: f32) -> Result<Self, String> {
         let (tx, rx) = mpsc::channel();
         let rings = Arc::new(Mutex::new(Rings::default()));
         let output = rings.clone();
@@ -140,7 +154,7 @@ impl Keys {
                 let mut time = Instant::now();
                 loop {
                     let now = Instant::now();
-                    active.advance(now.duration_since(time).as_secs_f32());
+                    active.advance_until(now.duration_since(time).as_secs_f32(), life);
                     time = now;
                     update_keys(&mut previous, &mut active, |vk| unsafe {
                         windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(

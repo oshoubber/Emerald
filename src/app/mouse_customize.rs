@@ -85,14 +85,10 @@ impl App {
             let r = at(inner.left(), top + i as f32 * row_h, inner.width(), row_h);
             let name = bindings::name(slot);
             let mapped = buttons.get(slot, selection.shift);
-            let value = mapped.map(Action::label).unwrap_or_else(|| {
-                if self.busy {
-                    "Reading…".into()
-                } else {
-                    "Unavailable".into()
-                }
-            });
-            let detail = format!("{name} · {value}");
+            let value = mapped.map(Action::label);
+            let detail = value
+                .as_ref()
+                .map_or_else(|| name.to_owned(), |value| format!("{name} · {value}"));
             let (response, hover, down) = hit(u, r, ("mouse input", slot), &detail);
             if response.clicked() {
                 selection.slot = slot;
@@ -116,7 +112,8 @@ impl App {
             } else {
                 ICE
             };
-            let display = shortened(p, &value, r.right() - value_x - 33. * s, bold(size));
+            let value = value.as_deref().unwrap_or("—");
+            let display = shortened(p, value, r.right() - value_x - 33. * s, bold(size));
             title(p, value_x, y, &display, size, ink);
             if t > 0.001 {
                 glyph(
@@ -258,15 +255,7 @@ impl App {
             MUTED,
         );
 
-        assignment(
-            u,
-            band(340., 48.),
-            s,
-            selection,
-            &value.buttons,
-            draft,
-            self.busy,
-        );
+        assignment(u, band(340., 48.), s, selection, &value.buttons, draft);
         if action(
             u,
             band(427., 45.),
@@ -417,12 +406,11 @@ fn assignment(
     selection: Selection,
     buttons: &Buttons,
     draft: &mut Draft,
-    busy: bool,
 ) {
     let p = u.painter().clone();
     let current = buttons.get(selection.slot, selection.shift);
     let can_edit = buttons.editable(selection.slot, selection.shift);
-    let loading = busy && buttons.profile.is_none() && buttons.note.is_empty();
+    let unread = draft.buttons_read_at.is_none();
     let target = (buttons.profile, selection.slot, selection.shift);
     let menu_id = u.id().with(("assignment choices", target));
     let data_id = menu_id.with("editing");
@@ -440,8 +428,8 @@ fn assignment(
     }
     let text = current.map_or_else(
         || {
-            if loading {
-                "Reading assignments…".into()
+            if unread {
+                "—".into()
             } else {
                 "Assignment unavailable".into()
             }
@@ -460,7 +448,7 @@ fn assignment(
     );
 
     let Some(response) = response else {
-        let reason = if loading {
+        let reason = if unread {
             None
         } else if buttons.profile.is_none() && !buttons.note.is_empty() {
             Some(buttons.note.as_str())

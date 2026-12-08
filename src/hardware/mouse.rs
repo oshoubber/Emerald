@@ -144,12 +144,9 @@ pub fn devices(pid: u16, endpoints: &[HidEndpoint]) -> Vec<Device> {
             dock.paired_mouse = Some(other);
             dock.note = format!("Paired mouse {other:04X} is unsupported.");
         }
-        Ok(None) => {
-            dock.note =
-                "No awake mouse detected. Move your mouse and refresh the device list.".into()
-        }
+        Ok(None) => dock.note = "No awake mouse detected. Move the mouse to wake it.".into(),
         Err(e) => {
-            dock.note = format!("Unable to identify the paired mouse. Wake it and refresh. {e}")
+            dock.note = format!("Unable to identify the paired mouse. Move it to wake it. {e}")
         }
     }
     vec![dock]
@@ -170,7 +167,9 @@ impl Session {
             // Check the current radio slot again for every operation. A dock can be
             // re-paired without its USB identity changing.
             if device.pid != WIRELESS || paired(&hid)? != Some(WIRELESS) {
-                return Err("Mouse pairing changed or unavailable. Refresh devices.".into());
+                return Err(
+                    "Mouse pairing changed or is unavailable. Check its connection.".into(),
+                );
             }
         } else if ep.pid != device.pid
             || device.kind
@@ -281,6 +280,79 @@ fn wave_args(store: u8, led: u8, direction: u8, delay: u8) -> [u8; 6] {
     [store, led, 4, direction, delay, 0]
 }
 
+pub(super) struct PowerBlank {
+    session: Session,
+    levels: Vec<u8>,
+    identity: Option<wave::Serial>,
+    profile: u8,
+}
+
+impl PowerBlank {
+    pub(super) fn prepare(d: &Device, endpoints: &[HidEndpoint]) -> Result<Self, String> {
+        let session = Session::open(d, endpoints)?;
+        let identity = if session.via_dock {
+            Some(wave::mouse_identity(&session).ok_or("Could not identify the paired mouse.")?)
+        } else {
+            None
+        };
+        let profile = session.active_profile()?;
+        let levels = session
+            .leds()
+            .iter()
+            .map(|&led| session.led_read(led, false).map(|r| r[10]))
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            session,
+            levels,
+            identity,
+            profile,
+        })
+    }
+
+    pub(super) fn set(&self, blank: bool) -> Result<(), String> {
+        if let Some(id) = self.identity {
+            match paired(&self.session.hid)? {
+                Some(WIRELESS) => match wave::mouse_identity(&self.session) {
+                    Some(current) if current != id => return Ok(()),
+                    Some(_) => {}
+                    None => return Err("Waiting for the original mouse.".into()),
+                },
+                None => return Err("Waiting for the original mouse.".into()),
+                Some(_) => return Ok(()),
+            }
+        }
+        if self.session.active_profile()? != self.profile {
+            return Ok(());
+        }
+        for (&led, &level) in self.session.leds().iter().zip(&self.levels) {
+            if level != 0 {
+                self.session
+                    .send(15, 4, &[0, led, if blank { 0 } else { level }])?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn brightness(&self) -> Option<u8> {
+        uniform(self.levels.iter().copied().map(Some))
+    }
+}
+
+pub(super) fn shutdown_dock(endpoints: &[HidEndpoint]) -> Result<(), String> {
+    let ep = endpoint(endpoints)
+        .filter(|ep| ep.pid == DOCK)
+        .ok_or("Dock unavailable")?;
+    let handle = HidHandle::open(ep)?;
+    let off = razer_payload(DOCK_TX, 15, 2, &effect_args(0, 0, Effect::Off, [0; 3]));
+    let dark = razer_payload(DOCK_TX, 15, 4, &[0, 0, 0]);
+    // Both commands target the dock's own RGB zone. Acknowledge Off before
+    // trying the volatile brightness command as a fallback.
+    handle
+        .exchange_razer(0, off)
+        .or_else(|_| handle.exchange_razer(0, dark))?;
+    Ok(())
+}
+
 // A whole-device setting is confirmed only when every physical zone agrees.
 fn uniform<T: PartialEq>(mut samples: impl Iterator<Item = Option<T>>) -> Option<T> {
     let value = samples.next()??;
@@ -305,8 +377,7 @@ pub fn read(device: &Device, endpoints: &[HidEndpoint]) -> Reading {
             .map(|r| ((u16::from(r[9]) * 100 + 127) / 255) as u8);
         if value.dpi.is_none() && value.battery.is_none() {
             value.note =
-                "No mouse readings. Wake the mouse, close other device utilities and refresh."
-                    .into();
+                "No mouse readings. Wake the mouse and close other device utilities.".into();
             return value;
         }
         value.charging = s.send(7, 0x84, &[0; 2]).ok().and_then(|r| match r[9] {
@@ -327,7 +398,7 @@ pub fn read(device: &Device, endpoints: &[HidEndpoint]) -> Reading {
             || value.battery.is_none()
             || value.charging.is_none()
         {
-            notes.push("Some mouse readings are unavailable. Try refreshing.");
+            notes.push("Some mouse readings are unavailable.");
         }
     }
     value.brightness = uniform(
@@ -396,6 +467,9 @@ pub fn apply(device: &Device, endpoints: &[HidEndpoint], change: &Change) -> Res
         Change::Idle(seconds @ 60..=900) if !s.dock => {
             s.send(7, 0x83, &[0; 2])?;
             s.send(7, 3, &seconds.to_be_bytes())?;
+        }
+        Change::TrackingDistance(distance) if !s.dock => {
+            return controls::set_tracking(&s, distance);
         }
         Change::LowPowerThreshold(percent) if !s.dock => {
             return controls::set_threshold(&s, percent);

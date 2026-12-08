@@ -95,6 +95,18 @@ fn mouse_sleep() {
     cycle(&local(0x00ab), Change::Idle(180), Change::Idle(240));
 }
 #[test]
+#[ignore = "Temporarily tests the Basilisk tracking presets and restores Medium"]
+fn basilisk_tracking_presets() {
+    let mouse = local(0x00ab);
+    for level in [TrackingDistance::Low, TrackingDistance::High] {
+        cycle(
+            &mouse,
+            Change::TrackingDistance(TrackingDistance::Medium),
+            Change::TrackingDistance(level),
+        );
+    }
+}
+#[test]
 #[ignore = "Changes mouse polling configuration, then restores"]
 fn mouse_rate() {
     cycle(&local(0x00ab), Change::Rate(1000), Change::Rate(500));

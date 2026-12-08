@@ -254,7 +254,7 @@ pub(super) fn apply(handle: &HidHandle, setting: MicSetting) -> Result<(), Strin
                     if previous == Gain::Off {
                         error
                     } else {
-                        format!("{error}. The previous gain mode was disabled. Refresh to check the current setting")
+                        format!("{error}. The previous gain mode was disabled. Check the current setting before trying again")
                     }
                 })?;
             }

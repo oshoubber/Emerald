@@ -9,6 +9,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU8, Ordering::Relaxed},
+        mpsc::{Receiver, SyncSender, sync_channel},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -44,11 +45,80 @@ const INVALID: u8 = 9;
 
 #[derive(Default)]
 pub struct Runtime {
+    ui_window: usize,
     worker: Option<Worker>,
     idle: u8,
 }
 
+struct Request {
+    source: u16,
+    shifted: bool,
+    window: usize,
+    time: Instant,
+    cancelled: Arc<AtomicBool>,
+}
+
+const QUEUE_SIZE: usize = 16;
+
+impl Request {
+    fn binding<'a>(&self, cfg: &'a Config) -> Option<&'a Assignment> {
+        let layer = if self.shifted {
+            &cfg.hypershift
+        } else {
+            &cfg.standard
+        };
+        layer.get(&self.source)
+    }
+}
+
+fn next_ready(
+    queue: &mut Vec<Request>,
+    cfg: &Config,
+    busy: bool,
+) -> Option<(Assignment, usize, Arc<AtomicBool>)> {
+    // Macros need no HID access. A background device scan must not
+    // delay a foreground shortcut or cause it to be played much later.
+    queue.retain(|r| !r.cancelled.load(Relaxed) && r.time.elapsed() < Duration::from_secs(2));
+    let index = queue.iter().position(|r| {
+        r.binding(cfg)
+            .is_some_and(|b| !busy || matches!(b, Assignment::Macro(_)))
+    })?;
+    let request = queue.remove(index);
+    Some((
+        request.binding(cfg)?.clone(),
+        request.window,
+        request.cancelled,
+    ))
+}
+
 impl Runtime {
+    pub fn with_window(window: &impl raw_window_handle::HasWindowHandle) -> Self {
+        let handle = window.window_handle().ok().map(|w| w.as_raw());
+        let ui_window = match handle {
+            Some(raw_window_handle::RawWindowHandle::Win32(w)) => w.hwnd.get() as usize,
+            _ => 0,
+        };
+        Self {
+            ui_window,
+            ..Default::default()
+        }
+    }
+
+    /// The hook queues only a source and context. The UI resolves the
+    /// applied binding and performs library access and device writes.
+    pub fn next_assignment(&mut self, busy: bool) -> Option<(Assignment, usize, Arc<AtomicBool>)> {
+        if !self.active() {
+            return None;
+        }
+        let worker = self.worker.as_mut()?;
+        for r in worker.requests.try_iter().take(QUEUE_SIZE) {
+            if worker.queue.len() == QUEUE_SIZE {
+                worker.queue.remove(0);
+            }
+            worker.queue.push(r);
+        }
+        next_ready(&mut worker.queue, &worker.config, busy)
+    }
     /// An emergency or a Windows failure disarms the applied configuration.
     /// Callers must only re-arm it after an explicit user action.
     pub fn update(&mut self, config: &mut Config, connected: bool) {
@@ -79,7 +149,7 @@ impl Runtime {
         } else if config.validate().is_err() {
             self.idle = INVALID;
             config.enabled = false;
-        } else if let Some(worker) = Worker::start(config) {
+        } else if let Some(worker) = Worker::start(config, self.ui_window) {
             self.worker = Some(worker);
         } else {
             self.idle = FAULT;
@@ -126,6 +196,8 @@ impl Runtime {
 }
 
 struct Shared {
+    ui_window: usize,
+    requests: SyncSender<Request>,
     state: AtomicU8,
     gaming: AtomicBool,
     stop: AtomicBool,
@@ -133,18 +205,23 @@ struct Shared {
 }
 
 struct Worker {
+    queue: Vec<Request>,
+    requests: Receiver<Request>,
     shared: Arc<Shared>,
     config: Config,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Worker {
-    fn start(config: &Config) -> Option<Self> {
+    fn start(config: &Config, ui_window: usize) -> Option<Self> {
         let wake = unsafe { CreateEventW(null(), 0, 0, null()) };
         if wake.is_null() {
             return None;
         }
+        let (tx, requests) = sync_channel(QUEUE_SIZE);
         let shared = Arc::new(Shared {
+            ui_window,
+            requests: tx,
             state: AtomicU8::new(WAITING),
             gaming: AtomicBool::new(false),
             stop: AtomicBool::new(false),
@@ -157,6 +234,8 @@ impl Worker {
             .spawn(move || monitor(&rules, &state))
             .ok()?;
         Some(Self {
+            queue: Vec::new(),
+            requests,
             shared,
             config: config.clone(),
             thread: Some(thread),
@@ -297,6 +376,7 @@ fn elite_present() -> bool {
 }
 
 struct Session {
+    cancelled: Arc<AtomicBool>,
     shared: Arc<Shared>,
     engine: Engine,
     codes: Codes,
@@ -373,6 +453,17 @@ fn vk(key: usize) -> u16 {
 }
 
 fn input(code: Code, up: bool) -> INPUT {
+    let button = match code.vk {
+        VK_LBUTTON => Some((MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, 0)),
+        VK_RBUTTON => Some((MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, 0)),
+        VK_MBUTTON => Some((MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, 0)),
+        VK_XBUTTON1 => Some((MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, 1)),
+        VK_XBUTTON2 => Some((MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, 2)),
+        _ => None,
+    };
+    if let Some((press, release, data)) = button {
+        return mouse_input(if up { release } else { press }, data);
+    }
     let mut flags = if up { KEYEVENTF_KEYUP } else { 0 };
     if code.scan >> 8 == 0xe0 {
         flags |= KEYEVENTF_EXTENDEDKEY;
@@ -388,6 +479,37 @@ fn input(code: Code, up: bool) -> INPUT {
             },
         },
     }
+}
+
+fn mouse_input(flags: u32, data: i32) -> INPUT {
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dwFlags: flags,
+                mouseData: data as u32,
+                ..Default::default()
+            },
+        },
+    }
+}
+
+fn wheel_input(action: MouseAction) -> INPUT {
+    use MouseAction::*;
+    let horizontal = matches!(action, ScrollLeft | ScrollRight);
+    let delta = if matches!(action, ScrollLeft | ScrollDown) {
+        -120
+    } else {
+        120
+    };
+    mouse_input(
+        if horizontal {
+            MOUSEEVENTF_HWHEEL
+        } else {
+            MOUSEEVENTF_WHEEL
+        },
+        delta,
+    )
 }
 
 fn keys_held(engine: &Engine) -> bool {
@@ -435,6 +557,12 @@ fn source_key(vk: u16, extended: bool, scan: u32) -> u16 {
 }
 
 impl Session {
+    fn stop(&self, reason: u8) -> bool {
+        self.cancelled.store(true, Relaxed);
+        self.shared.state.store(reason, Relaxed);
+        unsafe { SetEvent(self.shared.wake.as_raw_handle()) };
+        false
+    }
     fn suppress(&mut self, event: &KBDLLHOOKSTRUCT) -> bool {
         if self.shared.state.load(Relaxed) != ACTIVE || self.shared.stop.load(Relaxed) {
             return false;
@@ -471,11 +599,24 @@ impl Session {
         match action {
             Action::Pass => false,
             Action::Block => true,
-            Action::Stop => {
-                self.shared.state.store(EMERGENCY, Relaxed);
-                unsafe { SetEvent(self.shared.wake.as_raw_handle()) };
-                false
+            Action::Stop => self.stop(EMERGENCY),
+            Action::Command { source, shifted } => {
+                // Never wait for the UI or run a macro on the hook thread.
+                let queued = self.shared.requests.try_send(Request {
+                    source,
+                    shifted,
+                    window: unsafe { GetForegroundWindow() } as usize,
+                    time: Instant::now(),
+                    cancelled: self.cancelled.clone(),
+                });
+                if queued.is_ok() && self.shared.ui_window != 0 {
+                    // Same pointer-free, asynchronous wake used by Emerald's
+                    // eframe backend for minimized and hidden windows.
+                    unsafe { PostMessageW(self.shared.ui_window as _, WM_PAINT, 0, 0) };
+                }
+                true
             }
+            Action::Wheel(action) => send(&[wheel_input(action)]) == 1 || self.stop(SEND_FAILED),
             Action::Send { up, down } => {
                 let batch = [
                     input(self.codes.code(up), true),
@@ -486,9 +627,7 @@ impl Session {
                 self.engine.accepted(up, down, sent);
                 self.codes.retire(&self.engine, up);
                 if sent != batch.len() {
-                    self.shared.state.store(SEND_FAILED, Relaxed);
-                    unsafe { SetEvent(self.shared.wake.as_raw_handle()) };
-                    return false;
+                    return self.stop(SEND_FAILED);
                 }
                 true
             }
@@ -498,6 +637,7 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        self.cancelled.store(true, Relaxed);
         let batch: Vec<_> = (1..COUNT)
             .filter(|&key| self.engine.release_due[key])
             .map(|key| input(self.codes.code(key), true))
@@ -555,6 +695,7 @@ fn listen(engine: Engine, shared: Arc<Shared>) {
     }
     CURRENT.with(|cell| {
         *cell.borrow_mut() = Some(Session {
+            cancelled: Arc::new(AtomicBool::new(false)),
             shared: shared.clone(),
             engine,
             codes: Codes {
@@ -607,6 +748,62 @@ fn listen(engine: Engine, shared: Arc<Shared>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_device_writes_allow_macros_and_never_replay_a_stopped_hook() {
+        let macro_action = Assignment::Macro("Paste".into());
+        let profile = Assignment::Profile("Day".into());
+        let cfg = Config {
+            standard: [(VK_A, profile.clone())].into(),
+            hypershift: [(VK_A, macro_action.clone())].into(),
+            ..Config::default()
+        };
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let request = |shifted| Request {
+            source: VK_A,
+            shifted,
+            time: Instant::now(),
+            window: 5,
+            cancelled: cancelled.clone(),
+        };
+        let mut queue = vec![request(false), request(true)];
+        let (binding, window, guard) = next_ready(&mut queue, &cfg, true).unwrap();
+        assert_eq!((binding, window), (macro_action, 5));
+        assert!(next_ready(&mut queue, &cfg, true).is_none());
+        assert_eq!(next_ready(&mut queue, &cfg, false).unwrap().0, profile);
+        queue.push(Request {
+            time: Instant::now() - Duration::from_secs(3),
+            ..request(true)
+        });
+        assert!(next_ready(&mut queue, &cfg, false).is_none());
+        queue.push(request(false));
+        cancelled.store(true, Relaxed);
+        assert!(guard.load(Relaxed));
+        assert!(next_ready(&mut queue, &cfg, false).is_none());
+    }
+
+    #[test]
+    fn mouse_packets_pair_button_flags_and_preserve_signed_wheel_delta() {
+        let code = Code {
+            vk: VK_XBUTTON2,
+            scan: 0,
+        };
+        for (up, flag) in [(false, MOUSEEVENTF_XDOWN), (true, MOUSEEVENTF_XUP)] {
+            let packet = input(code, up);
+            assert_eq!(packet.r#type, INPUT_MOUSE);
+            let data = unsafe { packet.Anonymous.mi };
+            assert_eq!((data.dwFlags, data.mouseData), (flag, 2));
+        }
+        for (direction, flag, amount) in [
+            (MouseAction::ScrollLeft, MOUSEEVENTF_HWHEEL, -120),
+            (MouseAction::ScrollRight, MOUSEEVENTF_HWHEEL, 120),
+            (MouseAction::ScrollDown, MOUSEEVENTF_WHEEL, -120),
+            (MouseAction::ScrollUp, MOUSEEVENTF_WHEEL, 120),
+        ] {
+            let data = unsafe { wheel_input(direction).Anonymous.mi };
+            assert_eq!((data.dwFlags, data.mouseData as i32), (flag, amount));
+        }
+    }
 
     #[test]
     fn chosen_games_override_fullscreen_detection() {
@@ -666,7 +863,7 @@ mod tests {
             snap_enabled: true,
             snap_pairs: vec![[VK_NUMPAD4, VK_D]],
             remaps_enabled: true,
-            standard: [(VK_X, VK_NUMPAD4)].into(),
+            standard: [(VK_X, Assignment::Key(VK_NUMPAD4))].into(),
             ..Default::default()
         });
         let mut c = Codes {

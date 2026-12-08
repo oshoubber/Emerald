@@ -5,15 +5,52 @@ use std::{collections::BTreeMap, fs, io::Write, path::PathBuf};
 pub struct Preset {
     pub name: String,
     pub assignments: BTreeMap<String, Vec<Change>>,
+    // A setup links one device profile per exact device key. Older multi-device
+    // snapshots keep their inline assignments until explicitly edited.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub links: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub device_names: BTreeMap<String, String>,
 }
 
 impl Preset {
+    pub fn device(&self) -> Option<&str> {
+        if self.links.is_empty() && self.assignments.len() == 1 {
+            self.assignments.keys().next().map(String::as_str)
+        } else {
+            None
+        }
+    }
+
+    /// Resolve exactly one level. Ambiguous, missing or retargeted references
+    /// (including links to other setups) must never become device writes.
+    pub fn targets<'a>(
+        &'a self,
+        profiles: &'a [Preset],
+    ) -> BTreeMap<&'a str, Option<&'a [Change]>> {
+        let mut targets: BTreeMap<_, _> = self
+            .assignments
+            .iter()
+            .map(|(key, changes)| (key.as_str(), Some(changes.as_slice())))
+            .collect();
+        for (key, name) in &self.links {
+            let mut matches = profiles.iter().filter(|p| &p.name == name);
+            let target = matches.next().filter(|p| {
+                p.device() == Some(key)
+                    && matches.next().is_none()
+                    && !targets.contains_key(key.as_str())
+            });
+            targets.insert(key, target.map(|p| p.assignments[key].as_slice()));
+        }
+        targets
+    }
+
     pub fn selected(
         name: &str,
         tasks: &[crate::service::Task],
         excluded: &std::collections::BTreeSet<(usize, usize)>,
     ) -> Self {
-        let assignments = tasks
+        let assignments: BTreeMap<_, _> = tasks
             .iter()
             .enumerate()
             .filter_map(|(i, (device, ops))| {
@@ -28,18 +65,51 @@ impl Preset {
             .collect();
         Self {
             name: name.into(),
+            device_names: tasks
+                .iter()
+                .filter(|(d, _)| assignments.contains_key(&d.key))
+                .map(|(d, _)| (d.key.clone(), d.name.clone()))
+                .collect(),
             assignments,
+            ..Default::default()
         }
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LightingPower {
+    pub display: bool,
+    pub idle: bool,
+    pub minutes: u16,
+}
+
+impl Default for LightingPower {
+    fn default() -> Self {
+        Self {
+            display: false,
+            idle: false,
+            minutes: 5,
+        }
+    }
+}
+
+impl LightingPower {
+    pub fn minutes(self) -> u16 {
+        self.minutes.clamp(1, 60)
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
+    pub scenes: Vec<SceneSet>,
     pub dock_mice: Option<std::collections::BTreeSet<String>>,
     pub keyboard: crate::keyboard::Config,
     pub last_wave: BTreeMap<String, u8>,
     // Remember applied rates separately from unverified last-sent effects.
     pub wave_speeds: BTreeMap<String, u8>,
+    pub lighting_power: BTreeMap<String, LightingPower>,
+    pub lighting_levels: BTreeMap<String, u8>,
     pub matte: u16,
     pub reduced: bool,
     pub continuous: bool,
@@ -50,9 +120,12 @@ impl Default for Prefs {
     fn default() -> Self {
         Self {
             dock_mice: None,
+            scenes: vec![],
             keyboard: Default::default(),
             last_wave: BTreeMap::new(),
             wave_speeds: BTreeMap::new(),
+            lighting_power: BTreeMap::new(),
+            lighting_levels: BTreeMap::new(),
             matte: 18,
             continuous: true,
             reduced: false,
@@ -61,6 +134,12 @@ impl Default for Prefs {
         }
     }
 }
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SceneSet {
+    pub name: String,
+    pub devices: BTreeMap<String, std::sync::Arc<crate::model::Scene>>,
+}
+
 fn path() -> Result<PathBuf, String> {
     Ok(
         PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("Missing local data folder")?)
@@ -107,11 +186,31 @@ pub fn save(p: &Prefs) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lighting_power_is_opt_in_and_round_trips_by_device() {
+        let mut prefs: Prefs = serde_json::from_str("{}").unwrap();
+        assert!(prefs.lighting_power.is_empty());
+        assert!(!LightingPower::default().display);
+        assert!(!LightingPower::default().idle);
+        let setting = LightingPower {
+            display: true,
+            idle: true,
+            minutes: 12,
+        };
+        prefs.lighting_power.insert("dock".into(), setting);
+        let round_trip: Prefs =
+            serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
+        assert_eq!(round_trip.lighting_power.get("dock"), Some(&setting));
+        assert!(!round_trip.lighting_power.contains_key("mouse"));
+    }
+
     #[test]
     fn profile_round_trip() {
         let p = Preset {
             name: "Twilight".into(),
             assignments: [("board".into(), vec![Change::Keys(vec![[10, 2, 240]; 132])])].into(),
+            ..Default::default()
         };
         let j = serde_json::to_string(&p).unwrap();
         assert_eq!(

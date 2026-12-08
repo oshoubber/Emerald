@@ -29,49 +29,54 @@ impl App {
             ctx.request_repaint();
         }
         let t = 1. - (1. - self.openness).powi(2);
-        let drop = match &m {
-            Overlay::Effects(d, a) => Some((*a, d.effects.len())),
-            Overlay::Rate(d, a) => Some((*a, d.rates.len())),
-            _ => None,
+        if let Overlay::Choices(menu, device, anchor) = &m {
+            if self.page == Page::Devices
+                && self.device == device.key
+                && let Some(field) = ctx.read_response(*anchor)
+            {
+                self.choice_popup(ctx, &field, device, *menu, t);
+            } else {
+                self.overlay = None;
+                self.focus_back = None;
+            }
+            return;
+        }
+        let profile_body = self.profile_body_height(&m);
+        let footer = if profile_body.is_some() || matches!(m, Overlay::LightingPower(_)) {
+            28.
+        } else {
+            68.
         };
-        let height: f32 = if let Overlay::Info(d) = &m {
+        let height: f32 = if let Some(height) = profile_body {
+            76. + height + footer
+        } else if let Overlay::Info(d) = &m {
             if d.dpi_max.is_some() || d.seiren() {
                 554.
             } else {
                 396.
             }
+        } else if matches!(m, Overlay::Scenes | Overlay::SceneReview) {
+            554.
         } else if matches!(m, Overlay::Options) {
-            508.
+            584.
+        } else if matches!(m, Overlay::LightingPower(_)) {
+            304.
         } else if matches!(m, Overlay::Pairing) {
             378.
-        } else if matches!(m, Overlay::LightingBatch | Overlay::Profile(_)) {
+        } else if matches!(m, Overlay::LightingBatch | Overlay::Apply(_)) {
             560.
         } else {
             442.
         };
-        let mut size = drop.map_or(
-            vec2(520., height.min(ctx.screen_rect().height() - 24.)),
-            |(a, n)| vec2(a.width().max(270.), 16. + n as f32 * choice_height(n)),
-        );
+        let mut size = vec2(520., height.min(ctx.screen_rect().height() - 24.));
         let id = Id::new(std::mem::discriminant(&m));
         let frame = ctx.screen_rect();
         let mut pos = frame.center() - size * 0.5;
-        let compact = matches!(m, Overlay::Receipt(_)) || drop.is_some();
+        let compact = matches!(m, Overlay::Receipt(_));
         if let Overlay::Receipt(details) = &m {
             let bounds = details.bounds(ctx);
             pos = bounds.min;
             size = bounds.size();
-        }
-        if let Some((a, _)) = drop {
-            let top = a.bottom() + 6.;
-            pos = pos2(
-                a.left().clamp(6., (frame.width() - size.x - 6.).max(7.)),
-                if top + size.y < frame.bottom() - 8. {
-                    top
-                } else {
-                    (a.top() - size.y - 6.).max(8.)
-                },
-            );
         }
         let area = Area::new(id)
             .order(Order::Foreground)
@@ -109,13 +114,23 @@ impl App {
                 self.closing |= details.show(u, r);
                 return;
             }
-            if let Overlay::Effects(d, _) | Overlay::Rate(d, _) = &m {
-                self.choices(u, r, d, matches!(m, Overlay::Rate(..)));
-                return;
-            }
             let heading = match &m {
-                Overlay::Profile(_) => "Save profile",
+                Overlay::Scenes => "Lighting scenes",
+                Overlay::SceneReview => "Apply lighting scene",
+                Overlay::Profile(tasks) if tasks.len() > 1 => "Save session",
+                Overlay::Profile(_) => "Save to device profile",
+                Overlay::Setup(None) => "New setup",
+                Overlay::Setup(Some(_)) => "Edit setup",
                 Overlay::Apply(a) => &a.name,
+                Overlay::DeleteProfile(i)
+                    if self
+                        .prefs
+                        .profiles
+                        .get(*i)
+                        .is_some_and(|p| p.device().is_none()) =>
+                {
+                    "Delete setup?"
+                }
                 Overlay::DeleteProfile(_) => "Delete profile?",
                 Overlay::DeleteMacro(_) => "Delete macro?",
                 Overlay::Macro(None) => "New macro",
@@ -123,6 +138,7 @@ impl App {
                 Overlay::Options => "Preferences",
                 Overlay::Pairing => "HyperSpeed pairing",
                 Overlay::LightingBatch => self.lighting_batch_heading(),
+                Overlay::LightingPower(_) => "Switch off lighting",
                 Overlay::Info(d) => name(d),
                 Overlay::Color(_) => "Custom color",
                 Overlay::Dpi(_) => "Sensitivity",
@@ -146,14 +162,22 @@ impl App {
             ) {
                 self.closing = true;
             }
-            let body = at(r.left() + 28., r.top() + 76., 464., r.height() - 144.);
+            let body = at(
+                r.left() + 28.,
+                r.top() + 76.,
+                464.,
+                r.height() - 76. - footer,
+            );
             match &m {
+                Overlay::Scenes => self.scene_library(u, body),
+                Overlay::SceneReview => self.scene_review(u, body),
                 Overlay::Options => self.options(u, body),
                 Overlay::Pairing => self.pairing(u, body),
                 Overlay::LightingBatch => self.lighting_batch(
                     u,
                     at(body.left(), body.top(), body.width(), r.height() - 100.),
                 ),
+                Overlay::LightingPower(d) => self.lighting_power(u, body, d),
                 Overlay::Info(d) => self.info(
                     u,
                     at(body.left(), r.top() + 68., body.width(), r.height() - 94.),
@@ -181,7 +205,7 @@ impl App {
                 }
                 _ => self.library_modal(u, body, &m),
             }
-            if !self.modal_error.is_empty() {
+            if profile_body.is_none() && !self.modal_error.is_empty() {
                 let err = p.with_clip_rect(at(body.left(), body.bottom() + 8., body.width(), 53.));
                 paragraph(
                     &err,
@@ -200,6 +224,93 @@ impl App {
         }
         if self.closing {
             ctx.request_repaint();
+        }
+    }
+
+    fn lighting_power(&mut self, u: &mut Ui, r: Rect, d: &Device) {
+        let p = &u.painter().clone();
+        label(p, r.left(), r.top() + 2., name(d), 14., MUTED);
+        let mut settings = self.power_edit;
+        let rows = [
+            ("When the display turns off", &mut settings.display),
+            ("After inactivity", &mut settings.idle),
+        ];
+        for (index, (label_text, on)) in rows.into_iter().enumerate() {
+            let y = r.top() + 34. + index as f32 * 43.;
+            title(p, r.left(), y, label_text, 16., WHITE);
+            if toggle(u, at(r.right() - 56., y - 17., 56., 34.), label_text, *on) {
+                *on = !*on;
+            }
+        }
+
+        let mut minutes = settings.minutes();
+        let text = if minutes == 1 {
+            "1 minute".into()
+        } else {
+            format!("{minutes} minutes")
+        };
+        let y = r.top() + 112.;
+        let tint = if settings.idle { ICE } else { MUTED };
+        label(p, r.left(), y, "Idle timeout", 14., tint);
+        right(p, r.right(), y, &text, 14., tint);
+        let mut track = u.new_child(UiBuilder::new().max_rect(r));
+        if !settings.idle {
+            track.disable();
+            track.set_opacity(0.42);
+        }
+        if slider(
+            &track,
+            at(r.left() - 11., y + 9., r.width() + 22., 27.),
+            "Idle timeout",
+            &mut minutes,
+            1..=60,
+            1,
+        ) {
+            settings.minutes = minutes;
+        }
+        self.power_edit = settings;
+
+        let error = self
+            .drafts
+            .get(&d.key)
+            .and_then(|draft| match &draft.power_status {
+                service::PowerStatus::Error(message) => Some(message.as_str()),
+                _ => None,
+            });
+        let (note, tone) = error.map_or(
+            ("Works while Emerald runs in the tray.", MUTED),
+            |message| (message, ORANGE),
+        );
+        let note_width = r.width() - 118.;
+        label(
+            p,
+            r.left(),
+            r.top() + 180.,
+            &shortened(p, note, note_width, FontId::proportional(13.)),
+            13.,
+            tone,
+        );
+        u.interact(
+            at(r.left(), r.top() + 162., note_width, 36.),
+            u.id().with("power status"),
+            Sense::hover(),
+        )
+        .on_hover_text(note);
+        if action(
+            u,
+            at(r.right() - 102., r.top() + 162., 102., 37.),
+            "Save",
+            true,
+            true,
+        ) {
+            let mut prefs = self.prefs.clone();
+            prefs.lighting_power.insert(d.key.clone(), settings);
+            if self.save(prefs) {
+                let _ = self
+                    .tx
+                    .send(Job::PowerSettings(self.prefs.lighting_power.clone()));
+                self.closing = true;
+            }
         }
     }
     fn pairing(&mut self, u: &Ui, r: Rect) {
@@ -233,22 +344,162 @@ impl App {
             }
         }
     }
-    fn choices(&mut self, u: &Ui, r: Rect, d: &Device, hz: bool) {
+    fn choice_popup(
+        &mut self,
+        ctx: &Context,
+        field: &Response,
+        d: &Device,
+        menu: ChoiceMenu,
+        t: f32,
+    ) {
+        let anchor = field.rect;
+        let count = menu.count(d);
+        let row_height = choice_height(count);
+        let full_height = 16. + count as f32 * row_height;
+        let screen = ctx.screen_rect().shrink(6.);
+        let below = screen.bottom() - anchor.bottom();
+        let above = anchor.top() - screen.top();
+        let (down, height) = choice_viewport(count, row_height, below, above);
+        let width = anchor.width();
+        let y = if down {
+            anchor.bottom()
+        } else {
+            anchor.top() - height
+        };
+        let rect = at(anchor.left(), y, width, height);
+        let field_corners = if down {
+            CornerRadius {
+                nw: 10,
+                ne: 10,
+                sw: 0,
+                se: 0,
+            }
+        } else {
+            CornerRadius {
+                nw: 0,
+                ne: 0,
+                sw: 10,
+                se: 10,
+            }
+        };
+        ctx.layer_painter(field.layer_id).rect(
+            anchor,
+            field_corners,
+            WHITE.gamma_multiply(0.045 * t),
+            Stroke::new(1.0_f32, LINE.gamma_multiply(t)),
+            StrokeKind::Inside,
+        );
+        Area::new(field.id.with("choices"))
+            .order(Order::Foreground)
+            .kind(UiKind::Popup)
+            .fixed_pos(rect.min)
+            .default_size(rect.size())
+            .movable(false)
+            .fade_in(false)
+            .show(ctx, |u| {
+                u.set_opacity(t);
+                u.set_width(width);
+                if self.closing {
+                    u.disable();
+                }
+                let bounds = Rect::from_min_size(u.cursor().min, rect.size());
+                // Clip the joined edge flat while retaining the glass rim on the exposed end.
+                let radius = 16.;
+                let mut surface = bounds;
+                if down {
+                    surface.min.y -= radius;
+                } else {
+                    surface.max.y += radius;
+                }
+                let p = u.painter().with_clip_rect(bounds);
+                self.pane(&p, surface, radius);
+                p.rect_filled(surface.shrink(1.), radius - 1., C::from_black_alpha(135));
+                let list = ScrollArea::vertical()
+                    .max_height(height)
+                    .auto_shrink([false, false])
+                    .show(u, |u| {
+                        let (_, r) = u.allocate_space(vec2(u.available_width(), full_height));
+                        self.choices(u, r, d, menu);
+                    });
+                let view = list.inner_rect;
+                let remaining = list.content_size.y - view.height() - list.state.offset.y;
+                let depth = (row_height * 0.85).min(view.height() * 0.4);
+                if remaining > 0.5 && depth > 0. {
+                    let strength = (remaining / depth).min(1.);
+                    let mut fade = Mesh::default();
+                    for (i, (fraction, alpha)) in [(0., 0.), (0.35, 36.), (0.7, 162.), (1., 248.)]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let y = view.bottom() - depth * (1. - fraction);
+                        // Follow the rounded lower corners when opening downward.
+                        let dy = if down {
+                            (radius - (view.bottom() - y)).max(0.)
+                        } else {
+                            0.
+                        };
+                        let inset = 1. + radius - (radius * radius - dy * dy).max(0.).sqrt();
+                        let shade = C::from_rgba_unmultiplied(18, 22, 24, (alpha * strength) as u8);
+                        fade.colored_vertex(pos2(view.left() + inset, y), shade);
+                        fade.colored_vertex(pos2(view.right() - inset, y), shade);
+                        if i > 0 {
+                            let n = (2 * i) as u32;
+                            fade.add_triangle(n - 2, n - 1, n);
+                            fade.add_triangle(n, n - 1, n + 1);
+                        }
+                    }
+                    p.add(Shape::mesh(fade));
+                }
+            });
+        if ctx.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| !rect.contains(p) && !anchor.contains(p))
+        }) {
+            self.focus_back = None;
+            self.closing = true;
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.closing = true;
+        }
+        if self.closing {
+            ctx.request_repaint();
+        }
+    }
+    fn choices(&mut self, u: &Ui, r: Rect, d: &Device, menu: ChoiceMenu) {
         let Some(s) = self.drafts.get_mut(&d.key) else {
             self.closing = true;
             return;
         };
-        Self::choice_rows(u, r, d, hz, s, &mut self.closing);
+        Self::choice_rows(u, r, d, menu, s, &mut self.closing);
     }
-    fn choice_rows(u: &Ui, r: Rect, d: &Device, hz: bool, s: &mut Draft, closing: &mut bool) {
-        let ops: Vec<_> = if hz {
-            d.rates.iter().copied().map(Change::Rate).collect()
-        } else {
-            let color = s.light(d).1;
-            d.effects
-                .iter()
-                .map(|e| Change::Light(*e, if e.colored() { color } else { [0; 3] }))
-                .collect()
+    fn choice_rows(
+        u: &Ui,
+        r: Rect,
+        d: &Device,
+        menu: ChoiceMenu,
+        s: &mut Draft,
+        closing: &mut bool,
+    ) {
+        let ops: Vec<_> = match menu {
+            ChoiceMenu::Sleep => (1..=15).map(|m| Change::Idle(m * 60)).collect(),
+            ChoiceMenu::Tracking => [
+                TrackingDistance::Low,
+                TrackingDistance::Medium,
+                TrackingDistance::High,
+            ]
+            .into_iter()
+            .map(Change::TrackingDistance)
+            .collect(),
+            ChoiceMenu::Rate => d.rates.iter().copied().map(Change::Rate).collect(),
+            ChoiceMenu::Effects => {
+                let color = s.light(d).1;
+                d.effects
+                    .iter()
+                    .map(|e| Change::Light(*e, if e.colored() { color } else { [0; 3] }))
+                    .collect()
+            }
         };
         let text = u.input(|i| {
             i.events.iter().find_map(|e| {
@@ -275,7 +526,9 @@ impl App {
             };
             let text_ = match op {
                 Change::Light(e, _) => effect_name(e).to_owned(),
-                Change::Rate(n) => format!("{n} Hz"),
+                Change::Rate(n) => devices::polling_label(n),
+                Change::Idle(seconds) => devices::sleep_label(seconds),
+                Change::TrackingDistance(level) => level.label().into(),
                 _ => unreachable!(),
             };
             let (a, h, press) = hit(u, box_, i, &text_);
@@ -297,10 +550,7 @@ impl App {
                     c(0x24323b),
                 );
             }
-            let center = box_.left_center() + vec2(17., 0.);
-            let ink = mix(MUTED, ACC, h.max(f32::from(selected)));
             if let Change::Light(e, _) = op {
-                effect_glyph(p, center, e, 14., ink);
                 let hint = match e {
                     Effect::AudioMeter => "Playback",
                     Effect::Reactive | Effect::Ripple if d.blackwidow() => "Key presses",
@@ -326,10 +576,8 @@ impl App {
                     };
                     a.clone().on_hover_text(help);
                 }
-            } else {
-                glyph(p, center, 0xe9d9, 14., ink);
             }
-            title(p, box_.left() + 35., box_.center().y, &text_, 14., WHITE);
+            title(p, box_.left() + 12., box_.center().y, &text_, 14., WHITE);
             if selected {
                 glyph(p, box_.right_center() - vec2(18., 0.), 0xe73e, 13., ACC);
             }
@@ -351,9 +599,51 @@ impl App {
         }
     }
     fn options(&mut self, u: &Ui, r: Rect) {
+        use crate::windows::{startup, synapse};
+
         let p = u.painter();
         let x = r.left();
         let y = r.top();
+        let rule = Stroke::new(1_f32, WHITE.gamma_multiply(0.16));
+        title(p, x, y + 19., "Start with Windows", 17., WHITE);
+        if let Ok(enabled) = self.startup_enabled.as_ref().copied() {
+            label(
+                p,
+                x,
+                y + 45.,
+                "Starts in the system tray at sign-in.",
+                14.,
+                MUTED,
+            );
+            if toggle(
+                u,
+                at(r.right() - 58., y + 12., 52., 40.),
+                "Start with Windows",
+                enabled,
+            ) {
+                match startup::set_enabled(!enabled) {
+                    Ok(()) => {
+                        self.startup_enabled = Ok(!enabled);
+                        self.modal_error.clear();
+                        u.ctx().request_repaint();
+                    }
+                    Err(error) => {
+                        self.modal_error = format!("Could not change Windows startup. {error}");
+                    }
+                }
+            }
+        } else {
+            label(
+                p,
+                x,
+                y + 45.,
+                "Windows startup settings are unavailable.",
+                14.,
+                ORANGE,
+            );
+        }
+        p.hline(r.x_range(), y + 71., rule);
+        let y = y + 71.;
         title(p, x, y + 19., "Aurora background", 17., WHITE);
         label(
             p,
@@ -376,7 +666,6 @@ impl App {
                 u.ctx().request_repaint();
             }
         }
-        let rule = Stroke::new(1_f32, WHITE.gamma_multiply(0.16));
         p.hline(r.x_range(), y + 71., rule);
         let mut matte = self.glass_preview.unwrap_or(self.prefs.matte).min(100);
         title(p, x, y + 98., "Glass finish", 17., WHITE);
@@ -398,19 +687,40 @@ impl App {
         let ctx = u.ctx();
         let now = ctx.input(|i| i.time);
         let id = Id::new("razer_status");
-        let cached = ctx.data(|m| m.get_temp::<(f64, (&'static str, &'static str))>(id));
-        let (checked, (heading, hint)) =
-            cached.filter(|(at, _)| now - *at < 2.).unwrap_or_else(|| {
-                let current = (now, crate::windows::synapse::status());
-                ctx.data_mut(|m| m.insert_temp(id, current));
-                current
-            });
+        let cached = ctx.data(|m| m.get_temp::<(f64, synapse::Status)>(id));
+        let (checked, status) = cached.filter(|(at, _)| now - *at < 2.).unwrap_or_else(|| {
+            let current = (now, synapse::status());
+            ctx.data_mut(|m| m.insert_temp(id, current));
+            current
+        });
         ctx.request_repaint_after(Duration::from_secs_f64(
             (2. - (now - checked)).clamp(0.05, 2.),
         ));
-        title(p, x, y + 207., "Razer Synapse", 17., WHITE);
-        right(p, r.right(), y + 207., heading, 14., ACC);
-        paragraph(p, x, y + 230., r.width(), hint, MUTED);
+        let (padding, tint) = if status.conflict() {
+            let warning = at(x, y + 191., r.width(), 104.);
+            p.rect_filled(warning, 12., ERROR_RED.gamma_multiply(0.095));
+            border(p, warning, 12., ERROR_RED.gamma_multiply(0.48));
+            (12., ERROR_RED)
+        } else {
+            (0., MUTED)
+        };
+        title(p, x + padding, y + 213., "Razer Synapse", 17., WHITE);
+        right(
+            p,
+            r.right() - padding,
+            y + 213.,
+            status.heading(),
+            14.,
+            tint,
+        );
+        paragraph(
+            p,
+            x + padding,
+            y + 235.,
+            r.width() - 2. * padding,
+            status.hint(),
+            tint,
+        );
         label(
             p,
             x + 176.,
@@ -503,7 +813,7 @@ impl App {
             y,
             r.width(),
             &format!(
-                "Set each axis from 100 to {max} DPI. Changes affect the active mouse profile. The main slider adjusts both axes together."
+                "Set each axis from 100 to {max} DPI. Save to profile stores these values in Emerald. Apply changes writes them to the active mouse profile."
             ),
             MUTED,
         );
@@ -530,21 +840,32 @@ impl App {
                 self.other = self.entry.clone();
             }
         }
+        let save = action(
+            u,
+            at(r.right() - 294., r.bottom() - 40., 146., 40.),
+            "Save to profile",
+            false,
+            !self.read_only && !self.writing,
+        );
         if action(
             u,
             at(r.right() - 136., r.bottom() - 40., 136., 40.),
             "Use sensitivity",
             true,
             true,
-        ) {
+        ) || save
+        {
             if let (Ok(a), Ok(b)) = (self.entry.parse(), self.other.parse())
                 && service::valid(d, &Change::Dpi(a, b))
             {
-                self.drafts
-                    .entry(d.key.clone())
-                    .or_default()
-                    .edit(Change::Dpi(a, b));
-                self.closing = true;
+                let mut draft = self.drafts.remove(&d.key).unwrap_or_default();
+                draft.edit(Change::Dpi(a, b));
+                if save {
+                    self.open_device_profile(d, &draft, Some(Tab::Mouse), u.ctx());
+                } else {
+                    self.closing = true;
+                }
+                self.drafts.insert(d.key.clone(), draft);
             } else {
                 self.modal_error = format!("Enter two whole numbers between 100 and {max}.");
             }
@@ -559,6 +880,21 @@ fn choice_height(n: usize) -> f32 {
     } else {
         39.
     }
+}
+
+fn choice_viewport(count: usize, row: f32, below: f32, above: f32) -> (bool, f32) {
+    // A partial fifth row hints that the list continues, even before scrolling.
+    let desired = 16. + (count as f32).min(4.5) * row;
+    let down = below >= desired.min(16. + 2. * row) || below >= above;
+    (down, desired.min(if down { below } else { above }).max(1.))
+}
+
+#[test]
+fn long_choices_scroll_below_the_field_when_there_is_room_for_two_rows() {
+    assert_eq!(choice_viewport(15, 31., 250., 500.), (true, 155.5));
+    assert_eq!(choice_viewport(15, 31., 90., 500.), (true, 90.));
+    assert_eq!(choice_viewport(15, 31., 20., 500.), (false, 155.5));
+    assert_eq!(choice_viewport(3, 39., 250., 500.), (true, 133.));
 }
 
 #[test]
@@ -587,7 +923,7 @@ fn full_lighting_menu_fits_at_minimum_width() {
         assert!(r.height() < 480.);
         let output = ctx.run(RawInput::default(), |ctx| {
             CentralPanel::default().show(ctx, |u| {
-                App::choice_rows(u, r, &d, false, &mut draft, &mut false)
+                App::choice_rows(u, r, &d, ChoiceMenu::Effects, &mut draft, &mut false)
             });
         });
         let mut texts = vec![];
@@ -606,6 +942,50 @@ fn full_lighting_menu_fits_at_minimum_width() {
         for e in d.effects {
             assert!(texts.iter().any(|(t, _)| t == effect_name(e)));
         }
+    }
+}
+
+#[test]
+fn mouse_dropdowns_stage_the_clicked_row_and_close() {
+    let device = Device {
+        rates: vec![125, 500, 1000],
+        ..Device::default()
+    };
+    for (menu, expected) in [
+        (ChoiceMenu::Rate, Change::Rate(1000)),
+        (ChoiceMenu::Sleep, Change::Idle(900)),
+        (
+            ChoiceMenu::Tracking,
+            Change::TrackingDistance(TrackingDistance::High),
+        ),
+    ] {
+        let ctx = Context::default();
+        setup(&ctx);
+        let count = menu.count(&device);
+        let height = choice_height(count);
+        let rect = at(10., 10., 270., 16. + count as f32 * height);
+        let pos = pos2(rect.center().x, rect.bottom() - 8. - height * 0.5);
+        let mut draft = Draft::default();
+        let mut closing = false;
+        for pressed in [None, Some(true), Some(false)] {
+            let mut input = RawInput::default();
+            input.events.push(Event::PointerMoved(pos));
+            if let Some(pressed) = pressed {
+                input.events.push(Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                });
+            }
+            let _ = ctx.run(input, |ctx| {
+                CentralPanel::default().show(ctx, |u| {
+                    App::choice_rows(u, rect, &device, menu, &mut draft, &mut closing)
+                });
+            });
+        }
+        assert!(closing);
+        assert_eq!(draft.staged, vec![expected]);
     }
 }
 

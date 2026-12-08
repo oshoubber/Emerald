@@ -1,4 +1,6 @@
 use super::*;
+#[path = "profiles.rs"]
+mod profiles;
 
 const PROFILE_COLOR: C = ICE;
 const MACRO_COLOR: C = SKY;
@@ -13,24 +15,114 @@ enum RowAction {
 struct ProfilePlan {
     tasks: Vec<service::Task>,
     offline: usize,
+    missing: usize,
     unsupported: usize,
     conflicts: usize,
 }
 
+pub(super) fn unique_target<'a>(
+    names: impl Iterator<Item = &'a str>,
+    wanted: &str,
+) -> Option<usize> {
+    let mut matches = names.enumerate().filter(|(_, name)| *name == wanted);
+    let index = matches.next()?.0;
+    matches.next().is_none().then_some(index)
+}
+
 impl App {
+    pub(super) fn apply_key_assignments(&mut self) {
+        use crate::keyboard::Assignment;
+        if let Some(job) = &self.assigned_macro {
+            let done = !job.is_running();
+            if let Some(error) = job.poll_error() {
+                self.alert = Some(("Macro playback".into(), error));
+            }
+            if done || !self.keyboard_runtime.active() {
+                self.assigned_macro = None;
+            }
+        }
+        // Writes are serialized through the normal service and receipts.
+        // The runtime expires stale input and defers writes while busy.
+        while let Some((binding, window, cancelled)) =
+            self.keyboard_runtime.next_assignment(self.busy)
+        {
+            match binding {
+                Assignment::Macro(name) => {
+                    if self.assigned_macro.is_some() {
+                        continue;
+                    }
+                    let Some(index) =
+                        unique_target(self.prefs.macros.iter().map(|m| m.name.as_str()), &name)
+                    else {
+                        self.alert = Some((
+                            "Macro unavailable".into(),
+                            format!("Choose a unique saved macro for “{name}” in Customize."),
+                        ));
+                        continue;
+                    };
+                    match MacroRuntime::assigned(&self.prefs.macros, index, window, cancelled) {
+                        Ok(job) => self.assigned_macro = Some(job),
+                        Err(error) => self.alert = Some(("Macro playback".into(), error)),
+                    }
+                }
+                Assignment::Profile(name) => {
+                    let Some(index) =
+                        unique_target(self.prefs.profiles.iter().map(|p| p.name.as_str()), &name)
+                    else {
+                        self.alert = Some((
+                            "Profile unavailable".into(),
+                            format!("Choose a unique saved profile for “{name}” in Customize."),
+                        ));
+                        continue;
+                    };
+                    let plan = self.plan_profile(&self.prefs.profiles[index]);
+                    if plan.missing > 0 {
+                        self.alert = Some((
+                            "Setup unavailable".into(),
+                            format!("Edit “{name}” to replace a missing device profile."),
+                        ));
+                    } else if plan.tasks.is_empty() {
+                        self.alert = Some((
+                            "Profile unavailable".into(),
+                            format!("No connected device supports the settings in “{name}”."),
+                        ));
+                    } else {
+                        self.send(Job::Write(plan.tasks));
+                    }
+                }
+                Assignment::Effect(effect, color) => {
+                    let change = Change::Light(effect, color);
+                    if let Some(d) = self
+                        .devices
+                        .iter()
+                        .find(|d| d.blackwidow() && service::valid(d, &change))
+                    {
+                        self.send(Job::Write(vec![(d.clone(), vec![change])]));
+                    } else {
+                        self.alert = Some((
+                            "Lighting unavailable".into(),
+                            "The BlackWidow cannot use this effect right now.".into(),
+                        ));
+                    }
+                }
+                Assignment::Key(_) | Assignment::Mouse(_) => (),
+            }
+        }
+    }
+
     pub(super) fn library(&mut self, u: &mut Ui, rect: Rect) {
         let profiles = self.page == Page::Profiles;
         let (heading, description, accent, symbol) = if profiles {
             (
                 "Profiles",
-                "Save and reuse settings across your devices.",
+                "Save settings for each device, then combine profiles into a setup.",
                 PROFILE_COLOR,
                 0xf0e2,
             )
         } else {
             (
                 "Macros",
-                "Play a sequence of keys and delays from a Windows shortcut.",
+                "Play keys and delays with a keyboard assignment or shortcut.",
                 MACRO_COLOR,
                 0xe756,
             )
@@ -59,6 +151,11 @@ impl App {
         );
 
         let body = Rect::from_min_max(pos2(rect.left(), rect.top() + 84.), rect.right_bottom());
+        let primary = at(rect.right() - 152., rect.top() + 16., 152., 42.);
+        if profiles {
+            self.profile_page(u, body, primary);
+            return;
+        }
         let side_width = (body.width() * 0.30).clamp(232., 318.);
         let side = at(
             body.right() - side_width,
@@ -72,130 +169,18 @@ impl App {
             body.width() - side_width - 16.,
             body.height(),
         );
-        let primary = at(rect.right() - 152., rect.top() + 16., 152., 42.);
-
         self.pane(&p, list, 24.);
         self.pane(&p, side, 24.);
         for r in [list, side] {
             p.rect_filled(r.shrink(1.), 23, C::from_black_alpha(122));
         }
-        if profiles {
-            let tasks = self.profile_tasks();
-            if action(
-                u,
-                primary,
-                "Save profile",
-                true,
-                !self.read_only && !self.writing && !tasks.is_empty(),
-            ) {
-                self.entry.clear();
-                self.profile_excluded.clear();
-                self.open_library_input(Overlay::Profile(tasks.clone().into()), u.ctx());
-            }
-            self.profiles_list(u, list);
-            self.profile_settings_panel(u, side, &tasks);
-        } else {
-            let editable = self.runtime.is_none() && !self.read_only;
-            if action(u, primary, "New macro", true, editable) {
-                self.editing = MacroDefinition::default();
-                self.open_library_input(Overlay::Macro(None), u.ctx());
-            }
-            self.macros_list(u, list, editable);
-            self.shortcut_panel(u, side);
+        let editable = self.runtime.is_none() && self.assigned_macro.is_none() && !self.read_only;
+        if action(u, primary, "New macro", true, editable) {
+            self.editing = MacroDefinition::default();
+            self.open_library_input(Overlay::Macro(None), u.ctx());
         }
-    }
-
-    fn profiles_list(&mut self, u: &mut Ui, panel_rect: Rect) {
-        let p = u.painter().clone();
-        title(
-            &p,
-            panel_rect.left() + 18.,
-            panel_rect.top() + 27.,
-            "Saved profiles",
-            17.,
-            WHITE,
-        );
-        if self.prefs.profiles.is_empty() {
-            let center = panel_rect.center() - vec2(0., 5.);
-            empty_state(
-                &p,
-                center,
-                0xf0e2,
-                PROFILE_COLOR,
-                "No saved profiles",
-                "Save settings before or after applying them.",
-            );
-            let button = Rect::from_center_size(center + vec2(0., 78.), vec2(132., 40.));
-            if action(u, button, "Go to Devices", false, true) {
-                self.page = Page::Devices;
-                self.intro = u.input(|i| i.time);
-            }
-            return;
-        }
-
-        let mut selected = None;
-        let inset = list_inset(panel_rect);
-        scroll(u, inset, "profiles list", |u| {
-            for (index, profile) in self.prefs.profiles.iter().enumerate() {
-                u.push_id(index, |u| {
-                    let (_, row) = u.allocate_space(vec2(u.available_width(), 66.));
-                    let details = settings_count(
-                        profile.assignments.len(),
-                        profile.assignments.values().map(Vec::len).sum(),
-                    );
-                    if let Some(open) = library_row(
-                        u,
-                        row,
-                        PROFILE_COLOR,
-                        &profile.name,
-                        &details,
-                        None,
-                        "Review",
-                        true,
-                        !self.read_only,
-                        "Delete profile",
-                    ) {
-                        selected = Some(if open {
-                            RowAction::Open(index)
-                        } else {
-                            RowAction::Delete(index)
-                        });
-                    }
-                });
-            }
-        });
-        match selected {
-            Some(RowAction::Open(index)) => {
-                self.open(Overlay::Apply(self.prefs.profiles[index].clone()), u.ctx());
-            }
-            Some(RowAction::Delete(index)) => self.open(Overlay::DeleteProfile(index), u.ctx()),
-            None => {}
-        }
-    }
-
-    fn profile_settings_panel(&self, u: &mut Ui, r: Rect, tasks: &[service::Task]) {
-        let p = u.painter().clone();
-        let x = r.left() + 18.;
-        title(&p, x, r.top() + 27., "Settings to save", 17., WHITE);
-        let message = if self.read_only {
-            "Saving is unavailable because preferences could not be read."
-        } else if self.writing {
-            "Finishing device changes…"
-        } else if tasks.is_empty() {
-            "Change a setting on the Devices page to include it in a profile."
-        } else {
-            "Choose from settings applied this session and pending edits. Newer edits take priority."
-        };
-        let height = paragraph(&p, x, r.top() + 49., r.width() - 36., message, MUTED);
-        if !tasks.is_empty() {
-            let top = r.top() + 63. + height;
-            task_list(
-                u,
-                at(x - 4., top, r.width() - 28., r.bottom() - top - 14.),
-                "staged side",
-                tasks,
-            );
-        }
+        self.macros_list(u, list, editable);
+        self.shortcut_panel(u, side);
     }
 
     fn macros_list(&mut self, u: &mut Ui, panel_rect: Rect, editable: bool) {
@@ -215,7 +200,7 @@ impl App {
                 0xe756,
                 MACRO_COLOR,
                 "No saved macros",
-                "Add a trigger and the keys it should play.",
+                "Save a sequence of keys and delays.",
             );
             return;
         }
@@ -231,7 +216,11 @@ impl App {
                         MACRO_COLOR,
                         &entry.name,
                         &entry.sequence,
-                        Some(&entry.trigger),
+                        Some(if entry.trigger.trim().is_empty() {
+                            "Assign to key"
+                        } else {
+                            &entry.trigger
+                        }),
                         "Edit",
                         editable,
                         editable,
@@ -262,7 +251,12 @@ impl App {
         let x = r.left() + 18.;
         let y = r.top() + 29.;
         title(&p, x, y, "Global shortcuts", 17., WHITE);
-        if !self.prefs.macros.is_empty()
+        let has_shortcuts = self
+            .prefs
+            .macros
+            .iter()
+            .any(|m| !m.trigger.trim().is_empty());
+        if has_shortcuts
             && toggle(
                 u,
                 at(r.right() - 63., y - 17., 47., 34.),
@@ -295,8 +289,10 @@ impl App {
             "Disable shortcuts to edit your macros."
         } else if self.prefs.macros.is_empty() {
             "Add a macro to enable shortcuts."
+        } else if !has_shortcuts {
+            "Assign a macro in BlackWidow Customize, or edit one to add a global shortcut."
         } else {
-            "Enable shortcuts to play your macros while Emerald is open."
+            "Assigned keys work independently. Enable global shortcuts to use the saved triggers."
         };
         let height = paragraph(&p, x, y + 47., r.width() - 36., guidance, MUTED);
         let divider = y + 63. + height;
@@ -314,6 +310,7 @@ impl App {
     pub(super) fn library_modal(&mut self, u: &mut Ui, rect: Rect, overlay: &Overlay) {
         match overlay {
             Overlay::Profile(tasks) => self.save_profile_modal(u, rect, tasks),
+            Overlay::Setup(index) => self.setup_modal(u, rect, *index),
             Overlay::Apply(profile) => self.apply_profile_modal(u, rect, profile),
             Overlay::DeleteProfile(index) => self.delete_profile_modal(u, rect, *index),
             Overlay::Macro(index) => self.edit_macro_modal(u, rect, *index),
@@ -342,14 +339,19 @@ impl App {
         let mut plan = ProfilePlan {
             tasks: vec![],
             offline: 0,
+            missing: 0,
             unsupported: 0,
             conflicts: 0,
         };
-        for (key, changes) in &profile.assignments {
+        for (key, changes) in profile.targets(&self.prefs.profiles) {
+            let Some(changes) = changes else {
+                plan.missing += 1;
+                continue;
+            };
             let Some(device) = self
                 .devices
                 .iter()
-                .find(|device| &device.key == key && !device.waiting)
+                .find(|device| device.key == key && !device.waiting)
             else {
                 plan.offline += 1;
                 continue;
@@ -387,89 +389,39 @@ impl App {
         plan
     }
 
-    fn save_profile_modal(&mut self, u: &mut Ui, r: Rect, tasks: &[service::Task]) {
-        let p = u.painter().clone();
-        let top = r.top();
-        let x = r.left();
-        title(&p, x, top + 9., "Profile name", 14., WHITE);
-        let input = field(
-            u,
-            at(x, top + 22., r.width(), 40.),
-            "profile name",
-            &mut self.entry,
-            "e.g. Evening setup",
-            80,
-        );
-        focus_new_field(&input);
-        if input.changed() {
-            self.modal_error.clear();
-        }
-        let total: usize = tasks.iter().map(|(_, ops)| ops.len()).sum();
-        title(&p, x, top + 84., "Include in profile", 14., WHITE);
-        scroll(
-            u,
-            at(x, top + 101., r.width(), r.height() - 153.),
-            "save profile targets",
-            |u| {
-                for (i, (d, changes)) in tasks.iter().enumerate() {
-                    u.push_id(i, |u| {
-                        u.label(RichText::new(name(d)).font(bold(14.)).color(WHITE));
-                        for (j, op) in changes.iter().enumerate() {
-                            let mut checked = !self.profile_excluded.contains(&(i, j));
-                            if u.checkbox(&mut checked, change_text(op)).changed() {
-                                if checked {
-                                    self.profile_excluded.remove(&(i, j));
-                                } else {
-                                    self.profile_excluded.insert((i, j));
-                                }
-                            }
-                        }
-                    });
-                }
-            },
-        );
-        let count = total - self.profile_excluded.len();
-        right(
-            &p,
-            r.right(),
-            top + 84.,
-            &format!("{count} of {total} selected"),
-            13.,
-            MUTED,
-        );
-        let y = r.bottom() - 43.;
-        if action(u, at(r.right() - 232., y, 96., 42.), "Cancel", false, true) {
-            self.closing = true;
-        }
-        if action(
-            u,
-            at(r.right() - 124., y, 124., 42.),
-            "Save profile",
-            true,
-            !self.read_only && count > 0,
-        ) {
-            let title = self.entry.trim();
-            if title.is_empty() {
-                self.modal_error = "Enter a profile name.".into();
-                input.request_focus();
-                return;
-            }
-            let mut prefs = self.prefs.clone();
-            prefs
-                .profiles
-                .push(Preset::selected(title, tasks, &self.profile_excluded));
-            if self.save(prefs) {
-                self.closing = true;
-            }
-        }
-    }
-
     fn apply_profile_modal(&mut self, u: &mut Ui, r: Rect, profile: &Preset) {
         let p = u.painter().clone();
         let plan = self.plan_profile(profile);
         let x = r.left();
         let top = r.top();
-        title(&p, x, top + 10., "Profile settings", 17., WHITE);
+        title(
+            &p,
+            x,
+            top + 10.,
+            if profile.device().is_some() {
+                "Device profile"
+            } else {
+                "Setup"
+            },
+            17.,
+            WHITE,
+        );
+        if !profile.links.is_empty()
+            && action(
+                u,
+                at(r.right() - 102., top - 8., 102., 32.),
+                "Edit setup",
+                false,
+                !self.read_only,
+            )
+            && let Some(index) = unique_target(
+                self.prefs.profiles.iter().map(|p| p.name.as_str()),
+                &profile.name,
+            )
+        {
+            self.open_setup(Some(index), u.ctx());
+            return;
+        }
         let mut summary = settings_count(
             plan.tasks.len(),
             plan.tasks.iter().map(|(_, changes)| changes.len()).sum(),
@@ -481,24 +433,17 @@ impl App {
             summary.push_str(&format!("  ·  {} unsupported", plan.unsupported));
         }
         label(&p, x, top + 36., &summary, 13., MUTED);
-        if plan.tasks.is_empty() {
-            paragraph(
-                &p,
-                x,
-                top + 63.,
-                r.width(),
-                "Connect a device that supports settings in this profile.",
-                MUTED,
-            );
-        } else {
-            task_list(
-                u,
-                at(x, top + 52., r.width(), r.height() - 157.),
-                "review profile targets",
-                &plan.tasks,
-            );
-        }
-        let guidance = if self.busy {
+        self.review_targets(
+            u,
+            at(x, top + 52., r.width(), r.height() - 157.),
+            profile,
+            &plan,
+        );
+        let guidance = if plan.missing != 0 {
+            "Edit this setup to replace the missing profile.".to_owned()
+        } else if plan.tasks.is_empty() {
+            "Connect a device that supports the saved settings.".to_owned()
+        } else if self.busy {
             "Wait for the current device operation to finish.".to_owned()
         } else if plan.conflicts != 0 {
             format!(
@@ -509,18 +454,20 @@ impl App {
         } else {
             "Preview stages the listed edits. Apply writes them to the listed devices.".to_owned()
         };
-        if !plan.tasks.is_empty() {
-            paragraph(
-                &p,
-                x,
-                r.bottom() - 97.,
-                r.width(),
-                &guidance,
-                if plan.conflicts == 0 { MUTED } else { ORANGE },
-            );
-        }
+        paragraph(
+            &p,
+            x,
+            r.bottom() - 97.,
+            r.width(),
+            &guidance,
+            if plan.conflicts == 0 && plan.missing == 0 {
+                MUTED
+            } else {
+                ORANGE
+            },
+        );
         let y = r.bottom() - 43.;
-        let enabled = !plan.tasks.is_empty() && !self.busy;
+        let enabled = !plan.tasks.is_empty() && plan.missing == 0 && !self.busy;
         if action(u, at(r.right() - 390., y, 92., 42.), "Cancel", false, true) {
             self.closing = true;
         }
@@ -531,7 +478,20 @@ impl App {
             false,
             enabled,
         ) {
-            let selected = plan.tasks.first().map(|(device, _)| device.clone());
+            // Show the controls for an edit from this profile immediately.
+            if let Some((device, changes)) = plan.tasks.first() {
+                self.select(device, u.input(|i| i.time));
+                if let Some(change) = changes.first() {
+                    self.tab = match change {
+                        Change::Keys(_) => Tab::Keys,
+                        Change::Audio(_) => Tab::Audio,
+                        Change::Mic(_) => Tab::Controls,
+                        op if Tab::Mouse.contains(op) => Tab::Mouse,
+                        op if op.customization() => Tab::Customize,
+                        _ => Tab::Light,
+                    };
+                }
+            }
             for (device, changes) in plan.tasks {
                 let draft = self.drafts.entry(device.key.clone()).or_default();
                 for change in changes {
@@ -540,9 +500,6 @@ impl App {
                     }
                     draft.edit(change);
                 }
-            }
-            if let Some(device) = selected {
-                self.select(&device, u.input(|i| i.time));
             }
             self.page = Page::Devices;
             self.closing = true;
@@ -574,12 +531,29 @@ impl App {
         if cancel_delete(u, r) {
             self.closing = true;
         }
+        let used_by = self
+            .prefs
+            .profiles
+            .iter()
+            .filter(|p| p.links.values().any(|name| *name == profile.name))
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>();
+        let message = if !used_by.is_empty() {
+            format!(
+                "This profile is linked to “{}”. Edit or delete that setup first.",
+                used_by[0]
+            )
+        } else if !profile.links.is_empty() {
+            "This removes the setup. Its device profiles will stay in Emerald.".into()
+        } else {
+            "This removes the saved settings from Emerald.".into()
+        };
         if confirm_delete(
             u,
             r,
             &profile.name,
-            "This removes the saved profile from Emerald.",
-            !self.read_only,
+            &message,
+            !self.read_only && used_by.is_empty(),
         ) {
             let mut prefs = self.prefs.clone();
             prefs.profiles.remove(index);
@@ -603,13 +577,13 @@ impl App {
             80,
         );
         focus_new_field(&name_input);
-        title(&p, x, top + 70., "Trigger", 14., WHITE);
+        title(&p, x, top + 70., "Global shortcut (optional)", 14., WHITE);
         let trigger = field(
             u,
             at(x, top + 82., r.width(), 38.),
             "macro trigger",
             &mut self.editing.trigger,
-            "Ctrl+Alt+F1",
+            "Leave blank to use a keyboard assignment",
             80,
         );
         title(&p, x, top + 133., "Key sequence", 14., WHITE);
@@ -630,7 +604,7 @@ impl App {
             MUTED,
         );
 
-        let editable = self.runtime.is_none() && !self.read_only;
+        let editable = self.runtime.is_none() && self.assigned_macro.is_none() && !self.read_only;
         let y = r.bottom() - 43.;
         let blank = index.is_none()
             && self.editing.name.is_empty()
@@ -660,6 +634,15 @@ impl App {
                 trigger: self.editing.trigger.trim().to_owned(),
                 sequence: self.editing.sequence.trim().to_owned(),
             };
+            if prefs
+                .macros
+                .iter()
+                .enumerate()
+                .any(|(i, m)| Some(i) != index && m.name == entry.name)
+            {
+                self.modal_error = "Choose a unique macro name.".into();
+                return;
+            }
             if let Some(index) = index {
                 let Some(existing) = prefs.macros.get_mut(index) else {
                     self.modal_error = "This macro is no longer available.".into();
@@ -685,7 +668,7 @@ impl App {
         if cancel_delete(u, r) {
             self.closing = true;
         }
-        let editable = self.runtime.is_none() && !self.read_only;
+        let editable = self.runtime.is_none() && self.assigned_macro.is_none() && !self.read_only;
         if confirm_delete(
             u,
             r,
@@ -710,13 +693,16 @@ fn settings_count(devices: usize, settings: usize) -> String {
 
 fn change_text(change: &Change) -> String {
     match change {
+        Change::Studio(scene) if scene.name.is_empty() => "Studio lighting".into(),
+        Change::Studio(scene) => format!("Studio · {}", scene.name),
         Change::Keyboard(cfg) => if cfg.enabled {
             "Software controls on · all keyboards"
         } else {
             "Software controls off"
         }
         .into(),
-        Change::LowPowerThreshold(n) => format!("Low power below {n}%"),
+        Change::TrackingDistance(n) => format!("Tracking distance · {}", n.label()),
+        Change::LowPowerThreshold(n) => format!("Low power mode · Below {n}%"),
         Change::ScrollMode(mode) => match mode {
             ScrollMode::Tactile => "Tactile scrolling",
             ScrollMode::FreeSpin => "Free-spin scrolling",
@@ -737,6 +723,7 @@ fn change_text(change: &Change) -> String {
         Change::Mic(setting) => setting.describe(),
         Change::Keys(_) => "Full keyboard lighting map".into(),
         Change::RainbowWave(speed) => format!("Rainbow Wave · {speed}% speed"),
+        Change::PacedEffect(e, _, speed) => format!("{} · {speed}%", effect_name(*e)),
         Change::TimedWave(speed) => format!("Rainbow Wave · {speed}% · Emerald running"),
         Change::Light(Effect::Ambient, _) => "Ambient Awareness · samples primary display".into(),
         Change::Light(Effect::Ripple, color) => format!("Ripple {} · Windows input", hex(*color)),
@@ -745,10 +732,14 @@ fn change_text(change: &Change) -> String {
         }
         Change::Light(effect, _) => effect_name(*effect).into(),
         Change::Brightness(value) => format!("Brightness {}%", percent(*value)),
-        Change::Dpi(x, y) if x == y => format!("{x} DPI"),
-        Change::Dpi(x, y) => format!("{x} × {y} DPI"),
-        Change::Idle(seconds) => format!("Sleep after {seconds}s"),
-        Change::Rate(hertz) => format!("{hertz} Hz polling"),
+        Change::Dpi(x, y) if x == y => format!("{} DPI", devices::grouped_number(*x)),
+        Change::Dpi(x, y) => format!(
+            "{} × {} DPI",
+            devices::grouped_number(*x),
+            devices::grouped_number(*y)
+        ),
+        Change::Idle(seconds) => format!("Sleep after {}", devices::sleep_label(*seconds)),
+        Change::Rate(hertz) => format!("Polling rate · {}", devices::polling_label(*hertz)),
     }
 }
 
@@ -784,6 +775,20 @@ fn profile_can_save_shared_wave_after_staged_edits_clear() {
     let saved: Preset = serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
     assert_eq!(saved.assignments.len(), 6);
     assert_eq!(saved.assignments["1"], vec![Change::TimedWave(65)]);
+}
+
+#[test]
+fn assignments_require_a_unique_saved_target_and_follow_reordering() {
+    assert_eq!(
+        unique_target(["Day", "Night"].into_iter(), "Night"),
+        Some(1)
+    );
+    assert_eq!(
+        unique_target(["Night", "Day"].into_iter(), "Night"),
+        Some(0)
+    );
+    assert_eq!(unique_target(["Day"].into_iter(), "Night"), None);
+    assert_eq!(unique_target(["Night", "Night"].into_iter(), "Night"), None);
 }
 
 #[test]
@@ -895,37 +900,6 @@ fn library_row(
         glyph(p, remove.center(), 0xe74d, 15., c(0x62717b));
     }
     None
-}
-
-fn task_list(u: &mut Ui, r: Rect, id: &'static str, tasks: &[service::Task]) {
-    scroll(u, r, id, |u| {
-        for (device, changes) in tasks {
-            let w = u.available_width();
-            let settings = changes
-                .iter()
-                .map(change_text)
-                .collect::<Vec<_>>()
-                .join("  ·  ");
-            let p = u.painter().clone();
-            let description = p.layout(settings, FontId::proportional(13.), MUTED, w - 24.);
-            let (_, row) = u.allocate_space(vec2(w, 36. + description.size().y));
-            glass(&p, row, 10., 0., 0., c(0x17222b));
-            let heading = if device.connection.is_empty() {
-                name(device).to_owned()
-            } else {
-                format!("{}  ·  {}", name(device), device.connection)
-            };
-            title(
-                &p,
-                row.left() + 12.,
-                row.top() + 15.,
-                &shortened(&p, &heading, w - 24., bold(14.)),
-                14.,
-                WHITE,
-            );
-            p.galley(row.left_top() + vec2(12., 26.), description, MUTED);
-        }
-    });
 }
 
 fn focus_new_field(input: &Response) {

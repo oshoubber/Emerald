@@ -66,8 +66,8 @@ impl EndpointIds {
         };
         match expected {
             Some(id) if id == actual => Ok(()),
-            Some(_) => Err("The Seiren V3 Chroma audio endpoint changed. Refresh the device before applying changes.".into()),
-            None => Err("Refresh the Seiren V3 Chroma audio endpoint before applying changes.".into()),
+            Some(_) => Err("The Seiren V3 Chroma audio endpoint changed. Wait for the audio controls to update before applying changes.".into()),
+            None => Err("Wait for the Seiren V3 Chroma audio controls to become available before applying changes.".into()),
         }
     }
 }
@@ -379,7 +379,10 @@ fn unique_seiren_connected() -> Result<bool, String> {
             _ => Err("Multiple Seiren V3 Chroma USB devices are connected. Emerald needs one to identify its audio endpoints.".into()),
         };
     }
-    Err("The USB device list changed repeatedly. Refresh the device and try again.".into())
+    Err(
+        "The USB device list changed repeatedly. Wait for the device to reconnect and try again."
+            .into(),
+    )
 }
 
 struct Endpoint {

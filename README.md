@@ -16,9 +16,13 @@ Choose a device in the left rail to see its connection, available readings and c
 - **Customize** — Reassign buttons or keys, configure scrolling, or set up keyboard features such as Gaming Mode and Snap Tap.
 - **Lighting** — Pick an effect, adjust brightness and tune Wave speed. Use **Apply to all** to share an effect across compatible devices. Ripple spreads outward from a press, Reactive lights the pressed key, and Starlight sparkles on its own.
 
+### Studio
+
+Select lighting zones on the desk or focus on one device. Combine different effects in a scene and preview it before applying. Quick effects remain under Devices → Lighting. Studio requires Emerald to be running and a device with individually addressable lights.
+
 ### Profiles
 
-Save a named setup across devices before or after applying changes. Choose which settings to include, so a lighting profile can leave your mouse sensitivity and key assignments alone. Profiles are stored locally.
+Save a profile for one device before or after applying changes. Combine device profiles into a named setup. Choose which settings to include, so a lighting profile can leave your mouse sensitivity and key assignments alone. Profiles are stored locally.
 
 ### Macros
 
@@ -28,7 +32,7 @@ Build and edit sequences of keystrokes and delays. Assign a Windows shortcut and
 
 - **Dark liquid glass** — A near-black canvas and translucent panels keep the device and its controls in view. Slide from clear to matte for more contrast behind the text.
 - **Color with a purpose** — Emerald green (`#5CFFC8`) marks primary actions, mint and teal highlight controls, and red flags errors. The interface palette stays independent of your device lighting.
-- **Light and depth** — A native adaptation of [React Bits’ Soft Aurora](https://www.reactbits.dev/c/backgrounds/soft-aurora) blends green, teal and blue. A lamp above the device name and a fine line of sparkles below the icon frame the center. Aurora can be switched off independently.
+- **Light and depth** — A native adaptation of [React Bits’ Soft Aurora](https://www.reactbits.dev/c/backgrounds/soft-aurora) blends green, teal and blue. A lamp below the device status and a fine line of sparkles below the icon frame the center. Aurora can be switched off independently.
 - **Motion and feedback** — Glass tabs, dropdowns and pill-shaped sliders ease into and out of hover and press states. Progress, confirmation and errors appear in the same spot. The app respects Windows’ reduced-motion preference.
 
 ## ⚡ Performance

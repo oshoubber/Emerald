@@ -16,11 +16,13 @@ mod live_tests;
 mod mouse;
 pub mod mouse_bindings;
 pub mod patterns;
+mod power;
 mod rings;
 pub mod seiren;
 pub mod wave;
 
 pub use self::hid::{HidEndpoint, HidHandle, collections as hid_collections, razer_payload};
+pub use self::power::{PowerBlank, power_supported, remembers_brightness, shutdown_docks};
 use crate::model::{Change, Device, Effect, Kind, Reading};
 
 const KEYBOARD: u16 = 0x0228;
@@ -270,7 +272,7 @@ pub fn read_buttons(device: &Device) -> mouse_bindings::Buttons {
         Ok(group) if device.basilisk() => mouse_bindings::read(device, &group.endpoints),
         _ => {
             let mut buttons = mouse_bindings::Buttons::default();
-            buttons.note = "Mouse disconnected. Refresh devices.".into();
+            buttons.note = "Mouse disconnected. Check its connection or wake it.".into();
             buttons
         }
     }
@@ -417,7 +419,7 @@ pub fn apply(device: &Device, change: &Change) -> Result<(), String> {
         let mut mics = inventory.iter().filter(|(_, d)| d.pid == SEIREN);
         let (key, current) = mics.next().ok_or("The Seiren is disconnected")?;
         if mics.next().is_some() || device.key != format!("{key}|{SEIREN:04x}|") {
-            return Err("Connect only the selected Seiren and refresh devices".into());
+            return Err("Connect only the selected Seiren and wait for it to appear".into());
         }
         if let Change::Audio(setting) = change {
             return audio::apply(*setting);
@@ -451,7 +453,7 @@ fn attached_device(device: &Device) -> Result<Arc<PhysicalDevice>, String> {
         .get(&device.key)
         .filter(|route| (route.pid, route.kind) == (device.pid, device.kind))
         .map(|route| Arc::clone(&route.physical))
-        .ok_or_else(|| "Device disconnected. Refresh devices.".into())
+        .ok_or_else(|| "Device disconnected. Check its connection.".into())
 }
 
 fn lighting_endpoint(pid: u16, endpoints: &[HidEndpoint]) -> Option<&HidEndpoint> {

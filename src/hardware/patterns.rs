@@ -1,11 +1,17 @@
 //! Color samples in physical layout space. Position and time are independent
 //! of report order and USB throughput.
 use super::{ambient, audio::PlaybackMeter, rings, wave::rainbow};
-use crate::model::Effect;
+use crate::model::{Effect, Scene};
+use std::sync::Arc;
+#[path = "studio.rs"]
+mod studio;
 type Rgb = [u8; 3];
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub struct Frame {
+    scene: Option<Arc<Scene>>,
+    still_scene: bool,
+    single_meter: bool,
     effect: Effect,
     color: Rgb,
     time: f32,
@@ -33,18 +39,24 @@ pub struct Animator {
     keys: Option<rings::Keys>,
     display: Option<ambient::Display>,
     buttons: u8,
+    press_life: Option<f32>,
     previous: f64,
+    paused: bool,
 }
 
 impl Animator {
-    pub fn new(effect: Effect, color: Rgb, pid: u16) -> Result<Self, String> {
-        let meter = if effect == Effect::AudioMeter {
-            Some(PlaybackMeter::open()?)
-        } else {
-            None
-        };
+    pub fn new(
+        effect: Effect,
+        color: Rgb,
+        pid: u16,
+        scene: Option<Arc<Scene>>,
+    ) -> Result<Self, String> {
+        let inputs = studio::Inputs::new(effect, scene.as_deref());
         Ok(Self {
             frame: Frame {
+                scene,
+                still_scene: inputs.still,
+                single_meter: inputs.meters == 1,
                 effect,
                 color,
                 time: 0.,
@@ -52,19 +64,38 @@ impl Animator {
                 pid,
                 ..Default::default()
             },
-            meter,
-            keys: (effect == Effect::Ripple && pid == super::KEYBOARD)
-                .then(rings::Keys::start)
+            meter: (inputs.meters > 0).then(PlaybackMeter::open).transpose()?,
+            press_life: inputs.press_life,
+            keys: inputs
+                .press_life
+                .filter(|_| pid == super::KEYBOARD)
+                .map(rings::Keys::start)
                 .transpose()?,
-            display: (effect == Effect::Ambient)
-                .then(ambient::Display::new)
-                .transpose()?,
+            display: inputs.display.then(ambient::Display::new).transpose()?,
             buttons: 0,
             previous: 0.,
+            paused: false,
         })
     }
 
+    pub fn still(&self) -> bool {
+        self.frame.still()
+    }
+
+    pub fn pause(&mut self) {
+        self.keys = None;
+        self.display = None;
+        self.meter = None;
+        self.frame.rings = Default::default();
+        self.frame.ambient = Default::default();
+        self.paused = true;
+    }
+
     pub fn sample(&mut self, seconds: f64, wave: f32) -> Result<Frame, String> {
+        if self.paused {
+            let f = &self.frame;
+            *self = Self::new(f.effect, f.color, f.pid, f.scene.clone())?;
+        }
         let dt = (seconds - self.previous).max(0.) as f32;
         self.previous = seconds;
         let f = &mut self.frame;
@@ -77,12 +108,14 @@ impl Animator {
             let peak = m.peak()?;
             let level = (1. + peak.max(0.001).log10() / 2.5).clamp(0., 1.);
             f.level = level.max(f.level - 1.65 * dt);
-        } else if let Some(d) = &self.display {
+        }
+        if let Some(d) = &self.display {
             f.ambient = d.sample()?;
-        } else if let Some(k) = &self.keys {
+        }
+        if let Some(k) = &self.keys {
             f.rings = k.snapshot()?;
-        } else if matches!(f.effect, Effect::Reactive | Effect::Ripple) {
-            // Only mouse buttons. Keyboard Reactive is handled on the keyboard.
+        } else if let Some(life) = self.press_life {
+            // On non-keyboard devices, clicks trigger Reactive and Ripple.
             use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
             let mut held = 0;
             for button in [1, 2, 4, 5, 6] {
@@ -91,8 +124,8 @@ impl Animator {
                 }
             }
             let pressed = held & !self.buttons;
-            if f.effect == Effect::Ripple {
-                f.rings.advance(dt);
+            if f.scene.is_some() || f.effect == Effect::Ripple {
+                f.rings.advance_until(dt, life);
                 if pressed != 0 {
                     let origin = match f.pid {
                         super::BASILISK_WIRED | super::BASILISK_WIRELESS => [
@@ -113,14 +146,16 @@ impl Animator {
                     f.rings.push(origin);
                 }
             }
-            f.level = if pressed != 0 {
-                1.
-            } else {
-                (f.level - dt).max(0.)
-            };
+            if f.scene.is_none() {
+                f.level = if pressed != 0 {
+                    1.
+                } else {
+                    (f.level - dt).max(0.)
+                };
+            }
             self.buttons = held;
         }
-        Ok(*f)
+        Ok(f.clone())
     }
 }
 
@@ -139,7 +174,31 @@ fn flicker(seed: u32, t: f32) -> f32 {
     a + (random(i + 1) - a) * u * u * (3. - 2. * u)
 }
 
+fn starlight(seed: u32, t: f32) -> f32 {
+    let cycle = t / 3. + random(seed);
+    let offset = 0.48 * random(seed + 1 + cycle as u32);
+    let pulse = ((cycle.fract() - offset) / 0.50).clamp(0., 1.);
+    (pulse * std::f32::consts::PI).sin().powi(2)
+}
+
+fn heat(seed: u32, t: f32, x: usize, y: f32) -> f32 {
+    // Heat travels from the bottom row toward the function keys.
+    let flame = flicker(1571 * (1 + x as u32), t * 2.5 + y * 1.25);
+    (0.04 + 0.36 * y + 0.49 * flame + 0.21 * flicker(seed, t * 4.)).min(1.)
+}
+
+fn flame(heat: f32) -> Rgb {
+    [
+        (heat * 520.) as u8,
+        (heat.powi(3) * 224.) as u8,
+        (heat.powi(8) * 45.) as u8,
+    ]
+}
+
 impl Frame {
+    pub fn still(&self) -> bool {
+        self.still_scene || (self.scene.is_none() && self.effect == Effect::Static)
+    }
     #[cfg(test)]
     pub(super) fn test_ripple(pid: u16, origin: rings::Point, age: f32) -> Self {
         let mut f = Self {
@@ -156,7 +215,11 @@ impl Frame {
         let t = self.time;
         let u = x as f32 / (width - 1).max(1) as f32;
         let seed = (led as u32 + 17) * 7919;
+        if let Some(s) = &self.scene {
+            return self.paint(&s.leds[led], led, rings::point(self.pid, led, u), false);
+        }
         match self.effect {
+            Effect::Static => self.color, // Also the blank frame during display-off/idle.
             Effect::Wave => rainbow(x as f32 / width as f32 - t),
             Effect::Ripple => tint(self.color, self.rings.level(rings::point(self.pid, led, u))),
             Effect::Radiate => tint(
@@ -194,22 +257,8 @@ impl Frame {
                 self.level * width as f32 - x as f32,
             ),
             Effect::Reactive => tint(self.color, self.level * self.level),
-            Effect::Starlight => {
-                let cycle = t / 3. + random(seed);
-                let offset = 0.48 * random(seed + 1 + cycle as u32);
-                let pulse = ((cycle.fract() - offset) / 0.50).clamp(0., 1.);
-                tint(self.color, (pulse * std::f32::consts::PI).sin().powi(2))
-            }
-            Effect::Fire => {
-                // Heat travels from the bottom row toward the function keys.
-                let flame = flicker(1571 * (1 + x as u32), t * 2.5 + y * 1.25);
-                let heat = (0.04 + 0.36 * y + 0.49 * flame + 0.21 * flicker(seed, t * 4.)).min(1.);
-                [
-                    (heat * 520.) as u8,
-                    (heat.powi(3) * 224.) as u8,
-                    (heat.powi(8) * 45.) as u8,
-                ]
-            }
+            Effect::Starlight => tint(self.color, starlight(seed, t)),
+            Effect::Fire => flame(heat(seed, t, x, y)),
             _ => unreachable!("onboard effects never use the animator"),
         }
     }
@@ -245,7 +294,7 @@ fn patterns_respond_to_time_input_and_layout() {
         assert!((1..100).any(|i| {
             Frame {
                 time: i as f32 * 0.04,
-                ..f
+                ..f.clone()
             }
             .rgb(2, 7, 0.5, 6)
                 != first

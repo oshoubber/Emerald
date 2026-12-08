@@ -1,7 +1,13 @@
 use crate::{hardware, model::*};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::{
+    sync::mpsc::{self, Receiver, Sender},
+    time::{Duration, Instant},
+};
+#[path = "service_power.rs"]
+mod power;
 #[path = "wave_clock.rs"]
 mod wave_clock;
+pub use power::Status as PowerStatus;
 use wave_clock::Clock;
 type Streams = std::collections::BTreeMap<String, Clock>;
 
@@ -34,12 +40,18 @@ fn sleeping_stream_requires_original_dock() {
     assert!(!attached("one|00ab|", &[]));
 }
 
-fn sample(d: &Device, streams: &Streams) -> Reading {
+fn sample(d: &Device, streams: &Streams, power: &power::Power) -> Reading {
     let mut v = hardware::read(d);
-    if let Some(c) = streams.get(&d.key).filter(|s| s.streaming()) {
+    power.preserve_reading(d, &mut v);
+    if let Some(c) = streams
+        .get(&d.key)
+        .filter(|s| s.streaming() || (s.active() && power.stream_blanked(&d.key)))
+    {
+        v.effect_speed = c.effect_speed;
         v.timed_wave = c.speed;
         v.wave_delay = None;
-        v.light = Some(c.mode);
+        v.light = c.mode;
+        v.studio = c.studio.clone();
         if let Some(rate) = c.hz() {
             v.note = format!(
                 "Emerald is sending {rate:.1} lighting frames per second. {}",
@@ -52,7 +64,10 @@ fn sample(d: &Device, streams: &Streams) -> Reading {
 
 pub type Task = (Device, Vec<Change>);
 pub enum Job {
-    Stop(Sender<()>),
+    Stop { shutdown: bool, done: Sender<()> },
+    PowerSettings(std::collections::BTreeMap<String, crate::storage::LightingPower>),
+    DisplayOff(bool),
+    InventoryChanged,
     Scan(bool),
     PollAudio(String),
     Read(Device),
@@ -65,6 +80,7 @@ pub enum MouseLink {
     Canceled,
 }
 pub enum Event {
+    Power(String, PowerStatus),
     MouseLink(String, MouseLink),
     WaveStopped(String, String),
     Devices(Vec<Device>),
@@ -81,60 +97,151 @@ pub enum Event {
     Error(String),
     Done,
 }
-pub fn start(ctx: egui::Context) -> (Sender<Job>, Receiver<Event>) {
+pub fn start(ctx: egui::Context, prefs: &crate::storage::Prefs) -> (Sender<Job>, Receiver<Event>) {
     let (tx, jobs) = mpsc::channel();
     let (events, rx) = mpsc::channel();
+    let settings = if std::env::var_os("EMERALD_SNAPSHOT").is_some() {
+        Default::default()
+    } else {
+        prefs.lighting_power.clone()
+    };
+    let levels = prefs.lighting_levels.clone();
     std::thread::spawn(move || {
+        #[cfg(feature = "visual-fixtures")]
+        let fixture = std::env::var_os("EMERALD_SNAPSHOT").and_then(|_| {
+            std::env::args().find(|a| matches!(a.as_str(), "--mouse-fixture" | "--key-painter"))
+        });
+        let mut power = power::Power::default();
+        power.settings = settings;
+        power.levels = levels;
         let emit = |e| {
             let _ = events.send(e);
             ctx.request_repaint();
         };
         let mut known = Vec::<Device>::new();
         let mut streams = Streams::new();
-        for job in jobs {
+        let mut power_due: Option<Instant> = None;
+        let mut inventory_due: Option<Instant> = None;
+        loop {
+            let deadline = power_due.into_iter().chain(inventory_due).min();
+            let incoming = match deadline {
+                Some(deadline) => {
+                    jobs.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                }
+                None => jobs
+                    .recv()
+                    .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+            };
+            let (job, background) = match incoming {
+                Ok(job) => (job, false),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if inventory_due.is_some_and(|at| at <= Instant::now()) {
+                        inventory_due = None;
+                        (Job::Scan(false), true)
+                    } else {
+                        power_due = power
+                            .sync(&known, &streams, |key, state| {
+                                emit(Event::Power(key, state))
+                            })
+                            .map(|after| Instant::now() + after);
+                        continue;
+                    }
+                }
+            };
             #[cfg(feature = "visual-fixtures")]
-            if std::env::var_os("EMERALD_SNAPSHOT").is_some()
-                && std::env::args().any(|a| a == "--mouse-fixture")
-                && !matches!(job, Job::Stop(_))
+            if let Some(fixture) = fixture.as_deref()
+                && !matches!(job, Job::Stop { .. })
             {
                 if let Job::Scan(_) | Job::Read(_) | Job::Buttons(_) = job {
                     let key = "fixture".to_owned();
-                    emit(Event::Devices(vec![Device {
-                        key: key.clone(),
-                        name: "Razer Basilisk V3 Pro".into(),
-                        pid: 0xab,
-                        kind: Kind::Mouse,
-                        connection: "Mouse Dock Pro".into(),
-                        dpi_max: Some(30000),
-                        idle: true,
-                        rates: vec![1000],
-                        effects: vec![Effect::Wave],
-                        brightness: true,
-                        ..Default::default()
-                    }]));
-                    emit(Event::Sample(
-                        key,
-                        Reading {
-                            dpi: Some((700, 700)),
-                            rate: Some(1000),
-                            idle: Some(180),
-                            scroll_mode: Some(ScrollMode::Tactile),
-                            scroll_acceleration: Some(false),
-                            smart_reel: Some(true),
-                            low_power_threshold: Some(30),
-                            buttons: hardware::mouse_bindings::captured_buttons(),
-                            ..Default::default()
-                        },
-                    ));
+                    let (device, sample) = if fixture == "--key-painter" {
+                        (
+                            Device {
+                                key: key.clone(),
+                                name: "Razer BlackWidow Elite".into(),
+                                pid: 0x0228,
+                                kind: Kind::Keyboard,
+                                connection: "USB".into(),
+                                effects: vec![Effect::Static, Effect::Wave, Effect::Off],
+                                brightness: true,
+                                ..Default::default()
+                            },
+                            Reading {
+                                brightness: Some(179),
+                                light: Some((Effect::Static, [36, 245, 175])),
+                                ..Default::default()
+                            },
+                        )
+                    } else {
+                        (
+                            Device {
+                                key: key.clone(),
+                                name: "Razer Basilisk V3 Pro".into(),
+                                pid: 0xab,
+                                kind: Kind::Mouse,
+                                connection: "Mouse Dock Pro".into(),
+                                dpi_max: Some(30000),
+                                idle: true,
+                                rates: vec![1000],
+                                effects: vec![Effect::Wave, Effect::Off],
+                                brightness: true,
+                                ..Default::default()
+                            },
+                            Reading {
+                                dpi: Some((700, 700)),
+                                rate: Some(1000),
+                                idle: Some(180),
+                                scroll_mode: Some(ScrollMode::Tactile),
+                                scroll_acceleration: Some(false),
+                                smart_reel: Some(true),
+                                low_power_threshold: Some(30),
+                                buttons: hardware::mouse_bindings::captured_buttons(),
+                                ..Default::default()
+                            },
+                        )
+                    };
+                    emit(Event::Devices(vec![device]));
+                    emit(Event::Sample(key, sample));
                 }
                 emit(Event::Done);
                 continue;
             }
+            let foreground = !background
+                && matches!(
+                    &job,
+                    Job::Scan(_) | Job::Read(_) | Job::Buttons(_) | Job::Write(_)
+                );
             match job {
-                Job::Stop(done) => {
+                Job::Stop { shutdown, done } => {
+                    if shutdown {
+                        for dock in known
+                            .iter()
+                            .filter(|d| d.pid == 0x00a4 && d.kind == Kind::Dock)
+                        {
+                            // Stop dock streams and release brightness overrides
+                            // before issuing the final volatile Off command.
+                            streams.remove(&dock.key);
+                            let _ = power.restore(&dock.key, &streams);
+                        }
+                        hardware::shutdown_docks();
+                    }
                     streams.clear();
+                    power.restore_on_exit(&streams, shutdown, &known);
                     let _ = done.send(());
                     break;
+                }
+                Job::PowerSettings(settings) => {
+                    power.settings = settings;
+                    power.reset_failures(|key, state| emit(Event::Power(key, state)));
+                }
+                Job::DisplayOff(off) => {
+                    power.display_off = off;
+                    power.reset_failures(|key, state| emit(Event::Power(key, state)));
+                }
+                Job::InventoryChanged => {
+                    inventory_due = Some(Instant::now() + Duration::from_millis(450));
+                    continue;
                 }
                 Job::PollAudio(key) => {
                     emit(Event::AudioState(key, hardware::audio::read()));
@@ -158,17 +265,18 @@ pub fn start(ctx: egui::Context) -> (Sender<Job>, Receiver<Event>) {
                             )
                         });
                         streams.retain(|k, c| c.active() && attached(k, &devices));
+                        power.inventory(&devices, |key, state| emit(Event::Power(key, state)));
                         emit(Event::Devices(devices.clone()));
                         for d in &devices {
                             if all || !known.contains(d) {
-                                emit(Event::Sample(d.key.clone(), sample(d, &streams)));
+                                emit(Event::Sample(d.key.clone(), sample(d, &streams, &power)));
                             }
                         }
                         known = devices;
                     }
                     Err(e) => emit(Event::Error(e)),
                 },
-                Job::Read(d) => emit(Event::Sample(d.key.clone(), sample(&d, &streams))),
+                Job::Read(d) => emit(Event::Sample(d.key.clone(), sample(&d, &streams, &power))),
                 Job::Buttons(d) => emit(Event::Buttons(d.key.clone(), hardware::read_buttons(&d))),
                 Job::Write(tasks) => {
                     for (d, changes) in tasks {
@@ -182,26 +290,42 @@ pub fn start(ctx: egui::Context) -> (Sender<Job>, Receiver<Event>) {
                                 lines.push(format!("{} unavailable on this device", field(op)));
                                 break;
                             }
-                            if field(op) == "Lighting" {
+                            if matches!(field(op), "Lighting" | "Brightness") {
+                                if let Err(e) = power.restore(&d.key, &streams) {
+                                    warn = true;
+                                    lines.push(format!("Could not resume lighting · {e}"));
+                                    break;
+                                }
+                                emit(Event::Power(d.key.clone(), PowerStatus::On));
+                            }
+                            let mut release_previous = || {
                                 if let Some(clock) = streams.remove(&d.key) {
                                     drop(clock);
                                     if d.kind == Kind::Mouse {
                                         emit(Event::MouseLink(d.key.clone(), MouseLink::Canceled));
                                     }
                                 }
-                            }
+                            };
                             // This is a Windows software feature. The app thread owns its lifetime.
                             if let Change::Keyboard(cfg) = op {
                                 keyboard = Some(cfg.clone());
                                 continue;
                             }
                             let result = if op.streamed(&d) {
-                                Clock::start(d.clone(), op, events.clone(), ctx.clone()).map(
-                                    |clock| {
-                                        streams.insert(d.key.clone(), clock);
-                                    },
+                                Clock::start(
+                                    d.clone(),
+                                    op,
+                                    events.clone(),
+                                    ctx.clone(),
+                                    release_previous,
                                 )
+                                .map(|clock| {
+                                    streams.insert(d.key.clone(), clock);
+                                })
                             } else {
+                                if field(op) == "Lighting" {
+                                    release_previous();
+                                }
                                 hardware::apply(&d, op)
                             };
                             match result {
@@ -216,6 +340,7 @@ pub fn start(ctx: egui::Context) -> (Sender<Job>, Receiver<Event>) {
                                             op,
                                             Change::Audio(_)
                                                 | Change::Mic(_)
+                                                | Change::TrackingDistance(_)
                                                 | Change::LowPowerThreshold(_)
                                         )
                                         && matches_value(&hardware::read(&d), op) == Some(true)
@@ -239,7 +364,7 @@ pub fn start(ctx: egui::Context) -> (Sender<Job>, Receiver<Event>) {
                             }
                         }
                         std::thread::sleep(std::time::Duration::from_millis(110));
-                        let mut value = sample(&d, &streams);
+                        let mut value = sample(&d, &streams, &power);
                         if changes
                             .iter()
                             .any(|op| matches!(op, Change::MouseButton(_)))
@@ -282,6 +407,11 @@ pub fn start(ctx: egui::Context) -> (Sender<Job>, Receiver<Event>) {
                             };
                             lines.push(format!("{title} · {status}"));
                             if result == Some(true) || (result.is_none() && !op.customization()) {
+                                if let Change::Brightness(level) = op
+                                    && hardware::remembers_brightness(&d)
+                                {
+                                    power.levels.insert(d.key.clone(), level);
+                                }
                                 confirmed.push(op);
                             }
                         }
@@ -299,13 +429,21 @@ pub fn start(ctx: egui::Context) -> (Sender<Job>, Receiver<Event>) {
                     }
                 }
             }
-            emit(Event::Done);
+            power_due = power
+                .sync(&known, &streams, |key, state| {
+                    emit(Event::Power(key, state))
+                })
+                .map(|after| Instant::now() + after);
+            if foreground {
+                emit(Event::Done);
+            }
         }
     });
     (tx, rx)
 }
 pub fn field(op: &Change) -> &'static str {
     match op {
+        Change::TrackingDistance(_) => "Tracking distance",
         Change::LowPowerThreshold(_) => "Low power mode",
         Change::ScrollMode(_) => "Scroll mode",
         Change::ScrollAcceleration(_) => "Scroll acceleration",
@@ -314,9 +452,12 @@ pub fn field(op: &Change) -> &'static str {
         Change::Keyboard(_) => "Keyboard controls",
         Change::Audio(setting) => setting.field(),
         Change::Mic(setting) => setting.field(),
-        Change::TimedWave(_) | Change::Keys(_) | Change::Light(..) | Change::RainbowWave(_) => {
-            "Lighting"
-        }
+        Change::Studio(_)
+        | Change::PacedEffect(..)
+        | Change::TimedWave(_)
+        | Change::Keys(_)
+        | Change::Light(..)
+        | Change::RainbowWave(_) => "Lighting",
         Change::Brightness(_) => "Brightness",
         Change::Dpi(..) => "DPI",
         Change::Idle(_) => "Sleep timer",
@@ -325,6 +466,7 @@ pub fn field(op: &Change) -> &'static str {
 }
 pub fn matches_value(v: &Reading, op: &Change) -> Option<bool> {
     match op {
+        Change::TrackingDistance(n) => v.tracking_distance.map(|x| x == *n),
         Change::LowPowerThreshold(n) => v.low_power_threshold.map(|x| x == *n),
         Change::ScrollMode(n) => v.scroll_mode.map(|x| x == *n),
         Change::SmartReel(n) => v.smart_reel.map(|x| x == *n),
@@ -334,6 +476,14 @@ pub fn matches_value(v: &Reading, op: &Change) -> Option<bool> {
             .get(e.slot, e.shift)
             .map(|_| v.buttons.confirmed(e)),
         Change::Keyboard(cfg) => Some(&v.keyboard == cfg),
+        Change::Studio(scene) => Some(v.studio.as_ref() == Some(scene)),
+        Change::Keys(_) | Change::Light(..) | Change::RainbowWave(_) if v.studio.is_some() => {
+            Some(false)
+        }
+        Change::PacedEffect(e, color, speed) => {
+            Some(v.effect_speed == Some(*speed) && v.light == Some((*e, *color)))
+        }
+        Change::Light(..) if v.effect_speed.is_some() => Some(false),
         Change::TimedWave(speed) => Some(v.timed_wave == Some(*speed)),
         Change::Light(..) | Change::RainbowWave(_) if v.timed_wave.is_some() => Some(false),
         Change::Audio(setting) => setting.matches(&v.audio),
@@ -368,12 +518,17 @@ pub fn valid(d: &Device, op: &Change) -> bool {
         return false;
     }
     match op {
+        Change::TrackingDistance(_) => d.basilisk(),
         Change::LowPowerThreshold(n) => d.basilisk() && (5..=100).contains(n),
         Change::ScrollMode(_) | Change::SmartReel(_) | Change::ScrollAcceleration(_) => {
             d.basilisk()
         }
         Change::MouseButton(e) => d.basilisk() && e.valid(),
         Change::Keyboard(cfg) => d.blackwidow() && cfg.validate().is_ok(),
+        Change::Studio(scene) => scene.valid(d),
+        Change::PacedEffect(e, _, speed) => {
+            hardware::wave::adjustable(d, *e) && (WAVE_MIN..=100).contains(speed)
+        }
         Change::TimedWave(speed) => {
             hardware::wave::supported(d) && (WAVE_MIN..=100).contains(speed)
         }

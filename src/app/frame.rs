@@ -87,8 +87,8 @@ impl eframe::App for App {
         if mode == 2 && motion_test {
             sample_intervals(now);
         }
-        let active =
-            ctx.input(|i| (i.focused || motion_test) && !i.viewport().minimized.unwrap_or(false));
+        let (active, focused) =
+            ctx.input(|i| (!i.viewport().minimized.unwrap_or(false), i.focused));
         if motion_test && (now >= 24. || mode == 2) && !self.reduced {
             ctx.request_repaint();
         }
@@ -96,7 +96,7 @@ impl eframe::App for App {
             self.phase += ctx.input(|i| i.unstable_dt.min(0.06));
             // Slow twinkles need fewer idle repaints. Input and transitions still repaint immediately.
             ctx.request_repaint_after(idle_delay(
-                self.prefs.continuous,
+                self.prefs.continuous && (focused || motion_test),
                 ctx.input(|i| i.predicted_dt),
             ));
         }
@@ -127,6 +127,9 @@ impl eframe::App for App {
                 let mut content = u.new_child(UiBuilder::new().id_salt(self.page).max_rect(body));
                 if self.page == Page::Devices {
                     self.devices_panel(&mut content, body, now);
+                } else if self.page == Page::Studio {
+                    self.fade(&mut content, now);
+                    self.studio_panel(&mut content, body, now);
                 } else {
                     self.fade(&mut content, now);
                     self.library(&mut content, body);
@@ -163,7 +166,12 @@ impl eframe::App for App {
             );
             stage.clip_window(&p, rect, radius);
         }
-        crate::windows::shell::set_caption_state(self.overlay.is_some(), ctx.zoom_factor());
+        crate::windows::shell::set_caption_state(
+            self.overlay
+                .as_ref()
+                .is_some_and(|m| !matches!(m, Overlay::Choices(..))),
+            ctx.zoom_factor(),
+        );
         tray::set_writing(self.writing);
         // Save a frame from the actual renderer for local verification only on request.
         if let Some(path) = self.capture.clone() {

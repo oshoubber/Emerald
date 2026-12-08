@@ -11,6 +11,66 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MouseAction {
+    Left,
+    Right,
+    Middle,
+    Back,
+    Forward,
+    ScrollUp,
+    ScrollDown,
+    ScrollLeft,
+    ScrollRight,
+}
+
+impl MouseAction {
+    pub const ALL: [Self; 9] = [
+        Self::Left,
+        Self::Right,
+        Self::Middle,
+        Self::Back,
+        Self::Forward,
+        Self::ScrollUp,
+        Self::ScrollDown,
+        Self::ScrollLeft,
+        Self::ScrollRight,
+    ];
+
+    fn button(self) -> Option<u16> {
+        match self {
+            Self::Left => Some(VK_LBUTTON),
+            Self::Right => Some(VK_RBUTTON),
+            Self::Middle => Some(VK_MBUTTON),
+            Self::Back => Some(VK_XBUTTON1),
+            Self::Forward => Some(VK_XBUTTON2),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Assignment {
+    Mouse(MouseAction),
+    Macro(String),
+    Profile(String),
+    Effect(crate::model::Effect, [u8; 3]),
+    // Keep numeric assignments (including zero for Disabled) in their
+    // original on-disk format, also inside saved profiles.
+    #[serde(untagged)]
+    Key(u16),
+}
+
+impl Assignment {
+    fn valid(&self) -> bool {
+        match self {
+            Self::Key(key) => *key == 0 || supported_key(*key),
+            Self::Macro(name) | Self::Profile(name) => !name.trim().is_empty(),
+            _ => true,
+        }
+    }
+}
+
 pub const MAX_PAIRS: usize = 16;
 pub const NUM_ENTER: u16 = 256;
 pub const KEY_COLUMNS: usize = 22;
@@ -59,8 +119,8 @@ pub struct Config {
     pub enabled: bool,
     pub remaps_enabled: bool,
     pub layer_key: u16,
-    pub standard: BTreeMap<u16, u16>,
-    pub hypershift: BTreeMap<u16, u16>,
+    pub standard: BTreeMap<u16, Assignment>,
+    pub hypershift: BTreeMap<u16, Assignment>,
     pub gaming: GamingMode,
     pub games: Vec<std::path::PathBuf>,
     pub block_alt_tab: bool,
@@ -119,7 +179,7 @@ impl Config {
             }
             if layer
                 .iter()
-                .any(|(&from, &to)| !source_supported(from) || (to != 0 && !supported_key(to)))
+                .any(|(&from, to)| !source_supported(from) || !to.valid())
             {
                 return Err("One of the key assignments is unsupported.".into());
             }

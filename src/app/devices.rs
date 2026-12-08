@@ -61,22 +61,9 @@ impl Layout {
         let width = crate::graphics::sparkles::WIDTH * self.scale / 0.8;
         at(
             self.center - width * 0.5,
-            self.center_at(12.).y,
+            self.center_at(94.).y + (24. * self.scale).max(20.),
             width,
             160. * self.scale,
-        )
-    }
-    fn footer(&self) -> f32 {
-        self.inspector.bottom() + 8. * self.height
-    }
-
-    fn status(&self) -> Rect {
-        let height = (24. * self.scale).max(21.);
-        at(
-            self.inspector.left(),
-            self.footer() + (39. * self.scale).max(31.) + 4.,
-            self.inspector.width(),
-            height,
         )
     }
 
@@ -93,11 +80,25 @@ impl Layout {
 
     // A row owns the entire interval between dividers, including its hit area.
     // Reserve a little more room for the speed legend or color swatches.
-    fn light_rows(&self, effect: bool, brightness: bool, extra: bool) -> [Rect; 3] {
+    fn light_rows(
+        &self,
+        effect: bool,
+        brightness: bool,
+        extra: bool,
+        power: bool,
+        color_and_speed: bool,
+    ) -> [Rect; 4] {
         let weights = [
             if effect { 1. } else { 0. },
             if brightness { 1. } else { 0. },
-            if extra { 1.22 } else { 0. },
+            if color_and_speed {
+                2.25
+            } else if extra {
+                1.22
+            } else {
+                0.
+            },
+            if power { 0.75 } else { 0. },
         ];
         let base = self.row(94.);
         let mut top = base.top();
@@ -129,20 +130,20 @@ impl App {
             self.device_badges(&detail, &layout, &d, &draft);
             let s = layout.scale;
             let center = layout.inspector.center();
-            let panel = Rect::from_center_size(center, vec2(layout.inspector.width(), 214. * s));
+            let panel = Rect::from_center_size(center, vec2(layout.inspector.width(), 166. * s));
             let p = detail.painter();
             self.pane(p, panel, 28. * s);
-            glyph(p, center - vec2(0., 63. * s), 0xe708, 22. * s, MINT);
+            glyph(p, center - vec2(0., 46. * s), 0xe708, 22. * s, MINT);
             centered(
                 p,
-                center - vec2(0., 25. * s),
+                center - vec2(0., 12. * s),
                 "Waiting for mouse",
                 (22. * s).max(16.),
                 WHITE,
             );
             centered(
                 p,
-                center + vec2(0., 7. * s),
+                center + vec2(0., 20. * s),
                 if draft.lighting_paused {
                     "Move the mouse to resume lighting."
                 } else {
@@ -151,30 +152,40 @@ impl App {
                 (15. * s).max(12.),
                 MUTED,
             );
-            let button = Rect::from_center_size(
-                center + vec2(0., 57. * s),
-                vec2((145. * s).max(118.), (38. * s).max(30.)),
-            );
-            if action(&detail, button, "Check again", false, !self.busy) {
-                self.send(Job::Scan(false));
-            }
             self.drafts.insert(d.key.clone(), draft);
             return;
+        }
+        if self.capture.is_some() && std::env::args().any(|a| a == "--confirmed-preview") {
+            draft.result = Some(("DPI · confirmed by device".into(), false));
+        }
+        if self.capture.is_some() && std::env::args().any(|a| a == "--warning-preview") {
+            draft.result = Some(("DPI · sent, unverified".into(), true));
         }
         let tabs = available_tabs(&d);
         if !tabs.iter().any(|&(tab, _)| tab == self.tab) {
             self.tab = tabs.first().map_or(Tab::Light, |&(tab, _)| tab);
+        }
+        if d.basilisk() && self.tab == Tab::Mouse {
+            layout.inspector.max.y += 54. * layout.height;
         }
         if d.blackwidow() && self.tab == Tab::Customize {
             // Keep the first pair and Add pair in view at standard window sizes.
             layout.inspector.max.y += 43. * layout.height;
         }
         if !tabs.is_empty() && self.tab == Tab::Light {
-            let extra = matches!(
-                draft.value().light,
-                Some((e, _)) if e.colored() || e == Effect::Wave
-            );
-            let target = if extra { 442. } else { 305. };
+            let state = draft.value();
+            let extra = state.studio.is_some()
+                || matches!(
+                    state.light,
+                    Some((e, _)) if e.colored() || e == Effect::Wave || crate::hardware::wave::adjustable(&d, e)
+                );
+            let target = (if extra { 442. } else { 305. })
+                + if studio::supported(&d) { 50. } else { 0. }
+                + if crate::hardware::power_supported(&d) {
+                    48.
+                } else {
+                    0.
+                };
             let h = u.ctx().animate_value_with_time(
                 u.id().with((&d.key, "controls height")),
                 target,
@@ -192,26 +203,31 @@ impl App {
         }
         let mut detail = u.new_child(UiBuilder::new().id_salt(&d.key).max_rect(r));
         self.fade(&mut detail, time);
-        if self.tab == Tab::Customize && d.basilisk() && !self.busy && !draft.buttons_loaded {
-            self.send(Job::Buttons(d.clone()));
-        }
         let popup_open = detail.memory(|m| m.any_popup_open());
         self.device_stage(&mut detail, &layout, &d, &mut draft);
         self.device_badges(&detail, &layout, &d, &draft);
         self.device_inspector(&mut detail, &layout, &d, &mut draft, &tabs);
+        if !tabs.is_empty() {
+            let height = (36. * layout.scale).max(30.);
+            let save = at(
+                layout.inspector.right() - 144.,
+                layout.inspector.top() - height - 10.,
+                144.,
+                height,
+            );
+            self.profile_saved_notice(&detail, &d.key, save, layout.inspector.left());
+            if action(
+                &detail,
+                save,
+                "Save to profile",
+                false,
+                !self.read_only && !self.writing,
+            ) {
+                self.open_device_profile(&d, &draft, Some(self.tab), detail.ctx());
+            }
+        }
         self.device_footer(&detail, &layout, &d, &mut draft, popup_open);
         self.drafts.insert(d.key.clone(), draft);
-    }
-
-    fn pick_device(&mut self, d: Device, time: f64) {
-        self.select(&d, time);
-        if !self.busy {
-            self.send(if d.waiting {
-                Job::Scan(false)
-            } else {
-                Job::Read(d)
-            });
-        }
     }
 
     fn device_rail(&mut self, u: &mut Ui, layout: &Layout, time: f64) {
@@ -286,7 +302,7 @@ impl App {
                 }
             });
         if let Some(d) = selected {
-            self.pick_device(d, time);
+            self.select(&d, time);
         }
     }
 
@@ -297,7 +313,8 @@ impl App {
         );
         let p = u.painter();
         let error = !self.scan_err.is_empty();
-        let heading = if self.busy {
+        let finding = self.busy && self.last_scan.is_none();
+        let heading = if finding {
             "Finding your devices"
         } else if error {
             "Could not scan devices"
@@ -311,7 +328,7 @@ impl App {
             30. * layout.scale,
             WHITE,
         );
-        if self.busy {
+        if finding {
             let position = if self.reduced {
                 0.
             } else {
@@ -338,20 +355,10 @@ impl App {
             14.,
             MUTED,
         );
-        let offset = if error { -66. } else { 0. };
-        if action(
-            u,
-            Rect::from_center_size(center + vec2(offset, 56.), vec2(118., 38.)),
-            "Scan again",
-            true,
-            true,
-        ) {
-            self.send(Job::Scan(true));
-        }
         if error
             && action(
                 u,
-                Rect::from_center_size(center + vec2(66., 56.), vec2(118., 38.)),
+                Rect::from_center_size(center + vec2(0., 56.), vec2(118., 38.)),
                 "Scan details",
                 false,
                 true,
@@ -400,8 +407,8 @@ impl App {
             .as_deref()
             .map_or(0., |text| width_of(text) + 46. * z);
         let button_w = 32. * z;
-        let buttons = if self.scan_err.is_empty() { 2. } else { 3. };
-        let center = layout.center_at(120.);
+        let buttons = if self.scan_err.is_empty() { 1. } else { 2. };
+        let center = layout.center_at(94.);
         let mut x = center.x - (connection_w + battery_w + button_w * buttons) * 0.5;
         glyph(
             p,
@@ -422,21 +429,9 @@ impl App {
             title(p, x + 32. * z, center.y, &text, font.size, ink);
             x += battery_w;
         }
-        let refresh = at(x, center.y - button_w * 0.5, button_w, button_w);
-        let info = refresh.translate(vec2(button_w, 0.));
+        let info = at(x, center.y - button_w * 0.5, button_w, button_w);
         if icon(u, info, "Device information", 0xe946) {
             self.open(Overlay::Info(d.clone()), u.ctx());
-        }
-        if self.busy {
-            glyph(
-                p,
-                refresh.center(),
-                0xe72c,
-                13. * s,
-                MUTED.gamma_multiply(0.42),
-            );
-        } else if icon(u, refresh, "Refresh devices and readings", 0xe72c) {
-            self.send(Job::Scan(true));
         }
         if !self.scan_err.is_empty()
             && icon(
@@ -468,7 +463,7 @@ impl App {
         }
         centered(
             p,
-            layout.center_at(72.),
+            layout.center_at(46.),
             &shortened(p, name(d), width - 22. * s, bold(42. * s)),
             42. * s,
             WHITE,
@@ -486,13 +481,15 @@ impl App {
             glow(p, point, 278. * s, 229. * s, C::from_black_alpha(187));
             crate::graphics::sparkles::draw(p, layout.sparkle_line(d.kind), s, self.phase);
             let code = device_icon(d);
-            device_glyph(
-                p,
-                point + vec2(0., 2. * s),
-                code,
-                bounds.height(),
-                C::from_black_alpha(100),
-            );
+            if code != DOCK {
+                device_glyph(
+                    p,
+                    point + vec2(0., 2. * s),
+                    code,
+                    bounds.height(),
+                    C::from_black_alpha(100),
+                );
+            }
             device_glyph(p, point, code, bounds.height(), ACC);
         }
     }
@@ -659,9 +656,6 @@ impl App {
                     p.circle_filled(rect.center_bottom() - vec2(0., 4. * s), 2. * s, ORANGE);
                 }
                 if response.clicked() {
-                    if tab == Tab::Customize && tab != self.tab {
-                        draft.buttons_loaded = false;
-                    }
                     self.tab = tab;
                     u.ctx().request_repaint();
                     return;
@@ -708,8 +702,12 @@ impl App {
                 .rate
                 .map(polling_label)
                 .unwrap_or_else(|| "Choose rate".into());
-            if settings_row(u, row, "Polling rate", "Polling rate", &text, 0xe9d9, s).clicked() {
-                self.open(Overlay::Rate(d.clone(), row), u.ctx());
+            let response = settings_row(u, row, "Polling rate", "Polling rate", &text, 0xe9d9, s);
+            if response.clicked() {
+                self.open(
+                    Overlay::Choices(ChoiceMenu::Rate, d.clone(), response.id),
+                    u.ctx(),
+                );
             }
         }
         if d.idle {
@@ -717,21 +715,35 @@ impl App {
                 .idle
                 .map(sleep_label)
                 .unwrap_or_else(|| "Set timer".into());
-            let response = settings_row(
-                u,
-                layout.row(top + 64.),
-                "Sleep timer",
-                "Sleep after",
-                &text,
-                0xe708,
-                s,
-            );
-            if let Some(seconds) = sleep_choices(u, &response, value.idle) {
-                draft.edit(Change::Idle(seconds));
+            let row = layout.row(top + 64.);
+            let response = settings_row(u, row, "Sleep timer", "Sleep after", &text, 0xe708, s);
+            if response.clicked() {
+                self.open(
+                    Overlay::Choices(ChoiceMenu::Sleep, d.clone(), response.id),
+                    u.ctx(),
+                );
             }
         }
         if d.basilisk() {
-            let mut row = layout.row(top + 128.);
+            let tracking_row = layout.row(top + 128.);
+            let active = value.tracking_distance;
+            let response = settings_row(
+                u,
+                tracking_row,
+                "Surface calibration",
+                "Tracking distance",
+                active.map_or("Unavailable", TrackingDistance::label),
+                0xe773,
+                s,
+            )
+            .on_hover_text("How far you can lift the mouse before it stops tracking.");
+            if response.clicked() && active.is_some() {
+                self.open(
+                    Overlay::Choices(ChoiceMenu::Tracking, d.clone(), response.id),
+                    u.ctx(),
+                );
+            }
+            let mut row = layout.row(top + 192.);
             row.max.y = layout.inspector.bottom() - 12. * layout.height;
             let gap = (27. * s).max(22.);
             let y = row.center().y - gap * 0.5;
@@ -741,16 +753,23 @@ impl App {
             glyph(p, pos2(row.left() + 14. * s, y), 0xe945, 16. * s, MINT);
             title(p, row.left() + 33. * s, y, "Low power mode", font, WHITE);
             let suspended = d.pid == 0x00aa || value.rate.is_some_and(|hz| hz > 1000);
-            let text = value.low_power_threshold.map_or_else(
-                || "Set threshold".into(),
-                |n| {
-                    if suspended {
-                        format!("{n}% · Inactive")
-                    } else {
-                        format!("Below {n}%")
-                    }
-                },
-            );
+            let saved = draft.applied.iter().rev().find_map(|op| match op {
+                Change::LowPowerThreshold(n) => Some(*n),
+                _ => None,
+            });
+            let n = value.low_power_threshold.or(saved).unwrap_or(30);
+            let mut text = if suspended {
+                format!("{n}% · Inactive")
+            } else {
+                format!("Below {n}%")
+            };
+            if value.low_power_threshold.is_none() {
+                text.push_str(if saved.is_some() {
+                    " · Last set"
+                } else {
+                    " · Default"
+                });
+            }
             right(
                 p,
                 row.right(),
@@ -763,7 +782,7 @@ impl App {
             u.interact(row, u.id().with("low power info"), Sense::hover())
                 .on_hover_text(tip);
             let key = "Low power battery threshold";
-            let mut level = u16::from(value.low_power_threshold.unwrap_or(30));
+            let mut level = u16::from(n);
             let changed = slider(
                 u,
                 lighting_track(row, y + gap, s),
@@ -916,11 +935,113 @@ impl App {
         let extra = paint
             || matches!(
                 active,
-                Some(e) if e.colored() || e == Effect::Wave
+                Some(e) if e.colored() || e == Effect::Wave || crate::hardware::wave::adjustable(d, e)
             );
-        let [first, brightness, last] =
-            layout.light_rows(paint || !d.effects.is_empty(), d.brightness, extra);
+        let power = !paint && crate::hardware::power_supported(d);
+        let studio_height = if !paint && studio::supported(d) {
+            if state.studio.is_some() { 187. } else { 50. }
+        } else {
+            0.
+        };
+        let mut controls = Layout {
+            inspector: r,
+            ..*layout
+        };
+        if studio_height > 0. {
+            let top = layout.row(94.);
+            let row = at(top.left(), top.top(), top.width(), studio_height * h);
+            controls.inspector.min.y = (r.top() + row.height()).min(r.bottom() - 180. * h);
+            if let Some(scene) = &state.studio {
+                let body = row.shrink2(vec2(6. * s, 0.));
+                title(
+                    p,
+                    body.left(),
+                    row.top() + 17. * h,
+                    "ACTIVE STUDIO SCENE",
+                    (12. * s).max(10.),
+                    MINT,
+                );
+                let size = (23. * s).max(17.);
+                let scene_name = shortened(p, &scene.name, body.width(), bold(size));
+                title(
+                    p,
+                    body.left(),
+                    row.top() + 46. * h,
+                    &scene_name,
+                    size,
+                    WHITE,
+                );
+                studio::device_summary(
+                    p,
+                    at(body.left(), row.top() + 63. * h, body.width(), 66. * h),
+                    d,
+                    scene,
+                    s,
+                );
+                if action(
+                    u,
+                    at(body.left(), row.top() + 136. * h, body.width(), 39. * h),
+                    "Edit in Studio",
+                    true,
+                    true,
+                ) {
+                    self.edit_in_studio(d, draft, u.ctx());
+                }
+            } else if settings_row(
+                u,
+                row,
+                "Lighting Studio",
+                "Lighting Studio",
+                "Edit zones",
+                0xe790,
+                s,
+            )
+            .clicked()
+            {
+                self.edit_in_studio(d, draft, u.ctx());
+            }
+        }
+        let [first, brightness, mut last, power_row] = controls.light_rows(
+            paint || !d.effects.is_empty(),
+            d.brightness,
+            extra,
+            power,
+            !paint
+                && active.is_some_and(|e| e.colored() && crate::hardware::wave::adjustable(d, e)),
+        );
         let gap = (27. * s).max(22.);
+
+        if power {
+            let settings = self
+                .prefs
+                .lighting_power
+                .get(&d.key)
+                .copied()
+                .unwrap_or_default();
+            let value = match &draft.power_status {
+                service::PowerStatus::Blank => "Lighting off".into(),
+                service::PowerStatus::Error(_) => "Check settings".into(),
+                service::PowerStatus::On => match (settings.display, settings.idle) {
+                    (true, true) => format!("Display or {} min", settings.minutes()),
+                    (true, false) => "With display".into(),
+                    (false, true) => format!("{} min idle", settings.minutes()),
+                    (false, false) => "Never".into(),
+                },
+            };
+            if settings_row(
+                u,
+                power_row,
+                "Switch off lighting",
+                "Switch off lighting",
+                &value,
+                0xe7e8,
+                s,
+            )
+            .clicked()
+            {
+                self.open_lighting_power(d, u.ctx());
+            }
+        }
 
         if paint {
             centered(
@@ -955,8 +1076,18 @@ impl App {
             } else {
                 "Choose effect"
             };
-            if settings_row(u, first, "Lighting effect", "Effect", display, 0xe790, s).clicked() {
-                self.open(Overlay::Effects(d.clone(), first), u.ctx());
+            let caption = if studio_height > 0. {
+                "Quick effect"
+            } else {
+                "Effect"
+            };
+            let response = settings_row(u, first, "Lighting effect", caption, display, 0xe790, s)
+                .on_hover_text("Changing this device keeps saved scenes intact.");
+            if response.clicked() {
+                self.open(
+                    Overlay::Choices(ChoiceMenu::Effects, d.clone(), response.id),
+                    u.ctx(),
+                );
             }
             let hint = match active {
                 Some(Effect::Ambient) => "Samples primary display colors",
@@ -979,8 +1110,21 @@ impl App {
         if d.brightness {
             divider(p, brightness);
             let current = state.brightness;
-            let mut level = percent(current.unwrap_or(255));
-            let value = current.map_or_else(|| "Set level".into(), |_| format!("{level}%"));
+            let saved = draft
+                .applied
+                .iter()
+                .rev()
+                .find_map(|op| match op {
+                    Change::Brightness(n) => Some(*n),
+                    _ => None,
+                })
+                .or_else(|| self.prefs.lighting_levels.get(&d.key).copied());
+            let mut level = percent(current.or(saved).unwrap_or(255));
+            let value = match (current, saved) {
+                (Some(_), _) => format!("{level}%"),
+                (None, Some(_)) => format!("{level}% · Last set"),
+                (None, None) => format!("{level}% · Default"),
+            };
             let y = brightness.center().y - gap * 0.5;
             glyph(
                 p,
@@ -1062,6 +1206,58 @@ impl App {
             }
         }
 
+        if !paint && let Some(e) = active.filter(|e| crate::hardware::wave::adjustable(d, *e)) {
+            // Colored effects share the extra space with their palette.
+            let mut speed_row = last;
+            if e.colored() {
+                let middle = last.top() + last.height() * 0.44;
+                speed_row.max.y = middle;
+                last.min.y = middle;
+            }
+            divider(p, speed_row);
+            let y = speed_row.center().y - 18. * s;
+            let mut rate = u16::from(state.effect_speed.unwrap_or(WAVE_DEFAULT));
+            title(
+                p,
+                speed_row.left(),
+                y,
+                "Effect speed",
+                (15. * s).max(12.),
+                WHITE,
+            );
+            right(
+                p,
+                speed_row.right(),
+                y,
+                &format!("{rate}%"),
+                (15. * s).max(12.),
+                ICE,
+            );
+            let bar = lighting_track(speed_row, y + 18. * s, s);
+            centered(
+                p,
+                pos2(bar.center().x, bar.center().y + 22. * s),
+                "Default",
+                (12. * s).max(10.),
+                MUTED,
+            );
+            if scaled_slider(
+                u,
+                bar,
+                "Effect speed",
+                &mut rate,
+                20..=100,
+                5,
+                Some(WAVE_DEFAULT.into()),
+            ) {
+                let rgb = state.light.unwrap().1;
+                draft.edit(if rate == 50 {
+                    Change::Light(e, rgb)
+                } else {
+                    Change::PacedEffect(e, rgb, rate as u8)
+                });
+            }
+        }
         if paint || active.is_some_and(Effect::colored) {
             let palette = last;
             divider(p, palette);
@@ -1122,7 +1318,7 @@ impl App {
         popup_open: bool,
     ) {
         let r = layout.inspector;
-        let y = layout.footer();
+        let y = r.bottom() + 8. * layout.height;
         let s = layout.scale;
         if !draft.staged.is_empty()
             && !self.writing
@@ -1141,7 +1337,73 @@ impl App {
         }
         let pending = draft.staged.iter().any(|op| self.tab.contains(op));
         let pair_width = (r.width() - 12. * s) * 0.5;
-        let shared = self.tab == Tab::Light && !d.effects.is_empty();
+        let shared =
+            self.tab == Tab::Light && !d.effects.is_empty() && draft.value().studio.is_none();
+        if let Some((_, false)) = draft.result.as_ref()
+            && let Some(start) = draft.result_since
+        {
+            let duration = std::time::Duration::from_secs(5);
+            if start.elapsed() >= duration {
+                draft.result = None;
+            } else {
+                u.ctx()
+                    .request_repaint_after(duration.saturating_sub(start.elapsed()));
+            }
+        }
+        let apply_width = if shared {
+            pair_width
+        } else {
+            (136. * s).max(109.)
+        };
+        let apply = at(r.right() - apply_width, y, apply_width, (39. * s).max(31.));
+        let applying = self.applying.contains(&d.key);
+        let paused = draft.lighting_paused && self.tab == Tab::Light;
+        if applying || draft.result.is_some() || (paused && !pending && !shared) {
+            let band = at(r.left(), y, r.width(), (39. * s).max(31.));
+
+            let mut status = if paused && !applying && draft.result.is_none() {
+                band
+            } else {
+                apply
+            };
+            if !applying && draft.result.as_ref().is_some_and(|(_, warn)| *warn) {
+                let close = at(band.right() - 33., y, 30., band.height());
+                let width = u
+                    .painter()
+                    .layout_no_wrap(
+                        "Change unconfirmed".into(),
+                        FontId::proportional(13.),
+                        WHITE,
+                    )
+                    .size()
+                    .x
+                    + (24. * s).max(22.)
+                    + 5.;
+                status.max.x = close.left();
+                status.min.x = (close.left() - width).max(band.left());
+                if icon(u, close, "Dismiss notification", 0xe711) {
+                    draft.result = None;
+                }
+            }
+            if self.applying.contains(&d.key) {
+                receipt::progress(u, status, s, self.reduced);
+            } else if paused && draft.result.is_none() {
+                receipt::paused(u, status, s);
+            } else if let Some((message, warn)) = &draft.result
+                && receipt::result(u, status, s, message, *warn)
+            {
+                self.open(
+                    Overlay::Receipt(receipt::Details {
+                        device: name(d).into(),
+                        message: message.clone(),
+                        warn: *warn,
+                        anchor: status,
+                    }),
+                    u.ctx(),
+                );
+            }
+            return;
+        }
         if shared {
             let change = lighting::source_change(d, draft);
             let button = at(r.left(), y, pair_width, (39. * s).max(31.));
@@ -1161,12 +1423,6 @@ impl App {
             }
         }
         if pending || shared {
-            let apply_width = if shared {
-                pair_width
-            } else {
-                (136. * s).max(109.)
-            };
-            let apply = at(r.right() - apply_width, y, apply_width, (39. * s).max(31.));
             let repeat = if !pending && shared {
                 lighting::source_change(d, draft)
             } else {
@@ -1191,25 +1447,6 @@ impl App {
                 self.send(Job::Write(vec![(d.clone(), edits)]));
             }
         }
-
-        let status = layout.status();
-        if self.applying.contains(&d.key) {
-            receipt::progress(u, status, s, self.reduced);
-        } else if draft.lighting_paused && self.tab == Tab::Light {
-            receipt::paused(u, status, s);
-        } else if let Some((message, warn)) = &draft.result
-            && receipt::result(u, status, s, message, *warn)
-        {
-            self.open(
-                Overlay::Receipt(receipt::Details {
-                    device: name(d).into(),
-                    message: message.clone(),
-                    warn: *warn,
-                    anchor: status,
-                }),
-                u.ctx(),
-            );
-        }
     }
 }
 
@@ -1221,22 +1458,29 @@ pub(super) fn choose_ink(draft: &mut Draft, keys: bool, effect: Effect, color: [
         } else {
             Effect::Static
         };
-        draft.edit(Change::Light(effect, color));
+        let speed = draft.value().effect_speed;
+        draft.edit(speed.map_or(Change::Light(effect, color), |n| {
+            Change::PacedEffect(effect, color, n)
+        }));
     }
 }
 
 impl Tab {
-    fn contains(self, change: &Change) -> bool {
+    pub(super) fn contains(self, change: &Change) -> bool {
         match change {
-            Change::Dpi(..) | Change::Idle(_) | Change::Rate(_) | Change::LowPowerThreshold(_) => {
-                self == Self::Mouse
-            }
+            Change::Dpi(..)
+            | Change::Idle(_)
+            | Change::Rate(_)
+            | Change::TrackingDistance(_)
+            | Change::LowPowerThreshold(_) => self == Self::Mouse,
             Change::Audio(_) | Change::Mic(_) => matches!(self, Self::Audio | Self::Controls),
             Change::Keys(_) => self == Self::Keys,
             Change::Brightness(_) => matches!(self, Self::Light | Self::Keys),
-            Change::TimedWave(_) | Change::Light(..) | Change::RainbowWave(_) => {
-                self == Self::Light
-            }
+            Change::Studio(_)
+            | Change::PacedEffect(..)
+            | Change::TimedWave(_)
+            | Change::Light(..)
+            | Change::RainbowWave(_) => self == Self::Light,
             _ => self == Self::Customize,
         }
     }
@@ -1342,53 +1586,16 @@ fn clicked_slider(u: &Ui, name: &str) -> bool {
         .is_some_and(|response| response.clicked())
 }
 
-fn sleep_choices(u: &Ui, response: &Response, active: Option<u16>) -> Option<u16> {
-    let id = response.id.with("minutes");
-    if response.clicked() {
-        u.memory_mut(|memory| memory.toggle_popup(id));
+pub(super) fn grouped_number(number: u16) -> String {
+    if number >= 1000 {
+        format!("{},{:03}", number / 1000, number % 1000)
+    } else {
+        number.to_string()
     }
-    let selected = popup::popup_above_or_below_widget(
-        u,
-        id,
-        response,
-        AboveOrBelow::Above,
-        popup::PopupCloseBehavior::CloseOnClickOutside,
-        |u| {
-            u.label("Minutes until sleep");
-            Grid::new(id.with("grid"))
-                .num_columns(5)
-                .spacing(vec2(12., 8.))
-                .show(u, |u| {
-                    let mut selected = None;
-                    for minutes in 1..=15_u16 {
-                        let seconds = minutes * 60;
-                        if u.selectable_label(active == Some(seconds), minutes.to_string())
-                            .clicked()
-                        {
-                            selected = Some(seconds);
-                        }
-                        if minutes % 5 == 0 {
-                            u.end_row();
-                        }
-                    }
-                    selected
-                })
-                .inner
-        },
-    )
-    .flatten();
-    if selected.is_some() {
-        u.memory_mut(|memory| memory.close_popup());
-    }
-    selected
 }
 
 pub(super) fn polling_label(hertz: u16) -> String {
-    if hertz >= 1000 {
-        format!("{},{:03} Hz", hertz / 1000, hertz % 1000)
-    } else {
-        format!("{hertz} Hz")
-    }
+    format!("{} Hz", grouped_number(hertz))
 }
 
 pub(super) fn sleep_label(seconds: u16) -> String {
@@ -1407,7 +1614,11 @@ fn symbol_clears_status_and_controls_across_aspect_ratios() {
             let visible = layout.symbol_bounds();
             assert!(visible.left() > layout.rail.right());
             assert!(visible.right() < layout.inspector.left());
-            assert!(layout.lamp().top() + 35. * layout.scale < layout.center_at(72.).y);
+            assert!(layout.lamp().top() >= layout.center_at(94.).y + 20.);
+            let strip_y = layout.lamp().top() + layout.lamp().height() * (10. / 195.);
+            let mouse_top = layout.center_at(157.5).y;
+            let keyboard_top = layout.center_at(181.).y - (39. * layout.scale).max(30.) / 2.;
+            assert!(mouse_top.min(keyboard_top) - strip_y >= 16.);
             assert!(visible.top() > layout.lamp().top() + 20. * layout.scale);
             assert!(layout.sparkle_line(Kind::Mouse).y > visible.bottom());
             assert!(
@@ -1415,7 +1626,7 @@ fn symbol_clears_status_and_controls_across_aspect_ratios() {
                     .abs()
                     < 0.01
             );
-            assert!(visible.bottom() < layout.footer());
+            assert!(visible.bottom() < (layout.inspector.bottom() + 8. * layout.height));
         }
     }
 }
@@ -1435,9 +1646,10 @@ fn light_controls_use_full_rows_and_align_tracks_with_dividers() {
             let mut layout = Layout::new(at(0., 0., w, h), 7);
             layout.inspector.max.y =
                 layout.inspector.top() + (if more { 442. } else { 305. }) * layout.height;
-            let [effect, level, speed] = layout.light_rows(true, true, more);
+            let [effect, level, speed, power] = layout.light_rows(true, true, more, true, false);
             assert_eq!(effect.bottom(), level.top());
             assert_eq!(level.bottom(), speed.top());
+            assert_eq!(speed.bottom(), power.top());
             let bar = lighting_track(level, level.center().y, layout.scale);
             assert!((bar.left() + 14. - effect.left()).abs() < 0.01);
             assert!((bar.right() - 14. - effect.right()).abs() < 0.01);
@@ -1485,6 +1697,6 @@ fn wave_slider(u: &Ui, bar: Rect, rate: &mut u16, delay: Option<u8>, s: f32, leg
     } else {
         MUTED
     };
-    centered(p, pt, "50% · Default", font, ink);
+    centered(p, pt, "Default", font, ink);
     changed
 }

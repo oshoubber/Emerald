@@ -39,10 +39,12 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
-    let instance = if std::env::var_os("EMERALD_SNAPSHOT").is_some() {
+    let snapshot = std::env::var_os("EMERALD_SNAPSHOT").is_some();
+    let start_hidden = !snapshot && std::env::args_os().any(|a| a == windows::startup::TRAY_ARG);
+    let instance = if snapshot {
         None
     } else {
-        match windows::tray::Instance::claim()
+        match windows::tray::Instance::claim(start_hidden)
             .map_err(|error| eframe::Error::AppCreation(error.into()))?
         {
             Some(instance) => Some(instance),
@@ -62,6 +64,7 @@ fn main() -> eframe::Result {
         // Winit enables Win32 desktop alpha for the final corner cutouts.
         .with_transparent(true)
         .with_resizable(true)
+        .with_visible(!start_hidden)
         .with_icon(window_icon());
     let mut tray = None;
     let result = eframe::run_native(
@@ -77,7 +80,7 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             // Let winit initialize process DPI awareness before creating the tray window.
             if instance.is_some() {
-                tray = Some(windows::tray::Tray::attach(cc)?);
+                tray = Some(windows::tray::Tray::attach(cc, start_hidden)?);
             }
             Ok(Box::new(app::App::new(cc)))
         }),

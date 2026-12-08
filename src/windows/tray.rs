@@ -1,4 +1,12 @@
-use std::{cell::Cell, io, mem::size_of, ptr::null_mut, time::Duration};
+use crate::service::Job;
+use std::{
+    cell::{Cell, RefCell},
+    io,
+    mem::size_of,
+    ptr::null_mut,
+    sync::mpsc,
+    time::Duration,
+};
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::{
@@ -7,7 +15,15 @@ use windows_sys::{
             CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT,
             RECT, WPARAM,
         },
-        System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
+        System::{
+            LibraryLoader::GetModuleHandleW,
+            Power::{
+                HPOWERNOTIFY, POWERBROADCAST_SETTING, RegisterPowerSettingNotification,
+                UnregisterPowerSettingNotification,
+            },
+            SystemServices::GUID_SESSION_DISPLAY_STATUS,
+            Threading::CreateMutexW,
+        },
         UI::{
             Shell::{
                 NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
@@ -16,14 +32,16 @@ use windows_sys::{
             },
             WindowsAndMessaging::{
                 AllowSetForegroundWindow, AppendMenuW, CreatePopupMenu, CreateWindowExW,
-                DefWindowProcW, DestroyMenu, DestroyWindow, FindWindowW, GetCursorPos,
+                DBT_DEVNODES_CHANGED, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, DestroyMenu,
+                DestroyWindow, ENDSESSION_CLOSEAPP, ENDSESSION_LOGOFF, FindWindowW, GetCursorPos,
                 GetSystemMetrics, GetWindowThreadProcessId, HICON, IDI_APPLICATION, IMAGE_ICON,
-                IsIconic, LR_SHARED, LoadIconW, LoadImageW, MF_GRAYED, MF_STRING, PostMessageW,
-                RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SW_HIDE,
-                SW_RESTORE, SW_SHOW, SW_SHOWMINNOACTIVE, SetForegroundWindow, ShowWindow,
-                TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CLOSE,
-                WM_CONTEXTMENU, WM_ENDSESSION, WM_LBUTTONUP, WM_NULL, WNDCLASSW, WS_EX_TOOLWINDOW,
-                WS_POPUP,
+                IsIconic, LR_SHARED, LoadIconW, LoadImageW, MF_GRAYED, MF_STRING,
+                PBT_APMRESUMEAUTOMATIC, PBT_POWERSETTINGCHANGE, PostMessageW, RegisterClassW,
+                RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SW_HIDE, SW_RESTORE, SW_SHOW,
+                SW_SHOWMINNOACTIVE, SetForegroundWindow, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD,
+                TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DEVICECHANGE,
+                WM_ENDSESSION, WM_LBUTTONUP, WM_NULL, WM_POWERBROADCAST, WNDCLASSW,
+                WS_EX_TOOLWINDOW, WS_POPUP,
             },
         },
     },
@@ -43,6 +61,23 @@ const EXIT: i32 = 2;
 thread_local! {
     static TRAY: Cell<TrayState> = const { Cell::new(TrayState::EMPTY) };
     static UI_FRAMES: Cell<usize> = const { Cell::new(0) };
+    static SERVICE: RefCell<Option<mpsc::Sender<Job>>> = const { RefCell::new(None) };
+    static DISPLAY_OFF: Cell<bool> = const { Cell::new(false) };
+}
+
+pub fn connect_service(tx: mpsc::Sender<Job>) {
+    if !TRAY.get().host.is_null() {
+        let _ = tx.send(Job::DisplayOff(DISPLAY_OFF.get()));
+        SERVICE.with_borrow_mut(|service| *service = Some(tx));
+    }
+}
+
+fn send(job: Job) {
+    SERVICE.with_borrow(|service| {
+        if let Some(tx) = service {
+            let _ = tx.send(job);
+        }
+    });
 }
 
 pub fn background() -> bool {
@@ -94,10 +129,11 @@ impl Drop for Instance {
 
 pub struct Tray {
     host: HWND,
+    display_notify: HPOWERNOTIFY,
 }
 
 impl Instance {
-    pub fn claim() -> io::Result<Option<Self>> {
+    pub fn claim(start_hidden: bool) -> io::Result<Option<Self>> {
         // On simultaneous launches the first process may still be creating its tray window.
         for _ in 0..100 {
             let handle = unsafe { CreateMutexW(std::ptr::null(), 0, INSTANCE) };
@@ -110,7 +146,7 @@ impl Instance {
                 return Ok(Some(instance));
             }
             drop(instance);
-            if activate_existing() {
+            if start_hidden || activate_existing() {
                 return Ok(None);
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -122,7 +158,7 @@ impl Instance {
 }
 
 impl Tray {
-    pub fn attach(cc: &eframe::CreationContext<'_>) -> io::Result<Self> {
+    pub fn attach(cc: &eframe::CreationContext<'_>, start_hidden: bool) -> io::Result<Self> {
         let handle = cc.window_handle().map_err(io::Error::other)?;
         let RawWindowHandle::Win32(handle) = handle.as_raw() else {
             return Err(io::Error::other(
@@ -182,7 +218,18 @@ impl Tray {
                 taskbar_created,
                 ..TrayState::EMPTY
             });
-            Ok(Self { host })
+            let display_notify = RegisterPowerSettingNotification(
+                host,
+                &GUID_SESSION_DISPLAY_STATUS,
+                DEVICE_NOTIFY_WINDOW_HANDLE,
+            );
+            if start_hidden {
+                hide(TRAY.get());
+            }
+            Ok(Self {
+                host,
+                display_notify,
+            })
         }
     }
 }
@@ -190,13 +237,21 @@ impl Tray {
 impl Drop for Tray {
     fn drop(&mut self) {
         let state = TRAY.replace(TrayState::EMPTY);
+        SERVICE.with_borrow_mut(|service| *service = None);
         unsafe {
+            if self.display_notify != 0 {
+                UnregisterPowerSettingNotification(self.display_notify);
+            }
             if state.needs_icon {
                 Shell_NotifyIconW(NIM_DELETE, &icon_data(state));
             }
             DestroyWindow(self.host);
         }
     }
+}
+
+fn system_shutdown(flags: u32) -> bool {
+    flags & (ENDSESSION_CLOSEAPP | ENDSESSION_LOGOFF) == 0
 }
 
 fn activate_existing() -> bool {
@@ -265,6 +320,19 @@ fn ensure_icon(state: TrayState) -> bool {
         }
     }
     true
+}
+
+fn hide(mut state: TrayState) {
+    state.needs_icon = true;
+    state.hidden = ensure_icon(state);
+    TRAY.set(state);
+    // If Explorer is unavailable, leave a normal taskbar button for recovery.
+    let command = if state.hidden {
+        SW_HIDE
+    } else {
+        SW_SHOWMINNOACTIVE
+    };
+    unsafe { ShowWindow(state.window, command) };
 }
 
 fn show() {
@@ -374,16 +442,7 @@ unsafe extern "system" fn window_proc(
             // Read-only, cumulative UI draw count for local performance checks.
             m if m == WM_APP + 4 => return UI_FRAMES.get() as LRESULT,
             HIDE_WINDOW if !state.window.is_null() && !state.writing && !state.ending_session => {
-                state.needs_icon = true;
-                state.hidden = ensure_icon(state);
-                TRAY.set(state);
-                // If Explorer is unavailable, leave a normal taskbar button for recovery.
-                let command = if state.hidden {
-                    SW_HIDE
-                } else {
-                    SW_SHOWMINNOACTIVE
-                };
-                unsafe { ShowWindow(state.window, command) };
+                hide(state);
                 return 0;
             }
             ACTIVATE => {
@@ -399,7 +458,47 @@ unsafe extern "system" fn window_proc(
                 return 0;
             }
             WM_CLOSE => return 0,
+            WM_DEVICECHANGE if wparam == DBT_DEVNODES_CHANGED as usize => {
+                send(Job::InventoryChanged);
+                return 1;
+            }
+            WM_POWERBROADCAST if wparam == PBT_POWERSETTINGCHANGE as usize && lparam != 0 => {
+                // The registered session-display setting contains one DWORD.
+                let setting = lparam as *const POWERBROADCAST_SETTING;
+                let guid = unsafe { (*setting).PowerSetting };
+                let expected = GUID_SESSION_DISPLAY_STATUS;
+                if guid.data1 == expected.data1
+                    && guid.data2 == expected.data2
+                    && guid.data3 == expected.data3
+                    && guid.data4 == expected.data4
+                    && unsafe { (*setting).DataLength } == size_of::<u32>() as u32
+                {
+                    let display =
+                        unsafe { (&raw const (*setting).Data).cast::<u32>().read_unaligned() };
+                    if display <= 2 {
+                        let off = display == 0;
+                        if DISPLAY_OFF.replace(off) != off {
+                            send(Job::DisplayOff(off));
+                        }
+                    }
+                }
+                return 1;
+            }
+            WM_POWERBROADCAST if wparam == PBT_APMRESUMEAUTOMATIC as usize => {
+                send(Job::InventoryChanged);
+                return 1;
+            }
             WM_ENDSESSION if wparam != 0 => {
+                if !state.ending_session {
+                    let (done, finished) = mpsc::channel();
+                    send(Job::Stop {
+                        shutdown: system_shutdown(lparam as u32),
+                        done,
+                    });
+                    // Windows can end the session immediately after this handler
+                    // returns. Give the serialized device worker bounded time.
+                    let _ = finished.recv_timeout(Duration::from_millis(1500));
+                }
                 state.ending_session = true;
                 TRAY.set(state);
                 request_exit();
@@ -417,4 +516,13 @@ unsafe extern "system" fn window_proc(
         }
     }
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+#[test]
+fn only_system_end_session_blanks_the_dock() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::ENDSESSION_CRITICAL;
+    assert!(system_shutdown(0));
+    assert!(system_shutdown(ENDSESSION_CRITICAL));
+    assert!(!system_shutdown(ENDSESSION_CLOSEAPP));
+    assert!(!system_shutdown(ENDSESSION_LOGOFF | ENDSESSION_CRITICAL));
 }

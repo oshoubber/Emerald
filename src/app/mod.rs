@@ -4,7 +4,7 @@ use crate::{
     macros::{self, MacroDefinition, MacroRuntime},
     model::*,
     service::{self, Event as Update, Job},
-    storage::{self, Prefs, Preset},
+    storage::{self, LightingPower, Prefs, Preset},
 };
 use egui::*;
 use ui::*;
@@ -16,6 +16,7 @@ mod library;
 mod lighting;
 mod panels;
 mod receipt;
+mod studio;
 use std::{
     collections::BTreeMap,
     sync::mpsc::{Receiver, Sender},
@@ -26,6 +27,7 @@ use std::{
 enum Page {
     #[default]
     Devices,
+    Studio,
     Profiles,
     Macros,
 }
@@ -39,17 +41,37 @@ enum Tab {
     Controls,
     Customize,
 }
+#[derive(Clone, Copy)]
+enum ChoiceMenu {
+    Effects,
+    Rate,
+    Sleep,
+    Tracking,
+}
+impl ChoiceMenu {
+    fn count(self, device: &Device) -> usize {
+        match self {
+            Self::Effects => device.effects.len(),
+            Self::Rate => device.rates.len(),
+            Self::Sleep => 15,
+            Self::Tracking => 3,
+        }
+    }
+}
 #[derive(Clone)]
 enum Overlay {
+    Scenes,
+    SceneReview,
     Options,
     Pairing,
     LightingBatch,
+    LightingPower(Device),
     Info(Device),
-    Effects(Device, Rect),
-    Rate(Device, Rect),
+    Choices(ChoiceMenu, Device, Id),
     Color(Device),
     Dpi(Device),
     Profile(std::sync::Arc<Vec<service::Task>>),
+    Setup(Option<usize>),
     Apply(Preset),
     DeleteProfile(usize),
     Macro(Option<usize>),
@@ -60,9 +82,11 @@ enum Overlay {
 }
 struct Draft {
     lighting_paused: bool,
+    power_status: service::PowerStatus,
     refresh_mouse: bool,
     live: Reading,
-    buttons_loaded: bool,
+    sampled_at: Option<f64>,
+    buttons_read_at: Option<f64>,
     previous_wave: Option<u8>,
     staged: Vec<Change>,
     // Session history for profiles only. Never override device readings with it.
@@ -70,14 +94,17 @@ struct Draft {
     accepted: Vec<Change>,
     ink: [u8; 3],
     keys: Vec<[u8; 3]>,
+    result_since: Option<std::time::Instant>,
     result: Option<(String, bool)>,
 }
 impl Default for Draft {
     fn default() -> Self {
         Self {
             live: Default::default(),
-            buttons_loaded: false,
+            sampled_at: None,
+            buttons_read_at: None,
             lighting_paused: false,
+            power_status: service::PowerStatus::On,
             refresh_mouse: false,
             previous_wave: None,
             staged: vec![],
@@ -85,6 +112,7 @@ impl Default for Draft {
             accepted: vec![],
             ink: INKS[0],
             keys: vec![INKS[0]; 132],
+            result_since: None,
             result: None,
         }
     }
@@ -124,15 +152,22 @@ impl Draft {
         let mut v = self.live.clone();
         for op in self.accepted.iter().chain(&self.staged) {
             if service::field(op) == "Lighting" {
+                v.effect_speed = None;
                 v.timed_wave = None;
+                v.studio = None;
             }
             match op {
                 Change::MouseButton(edit) => v.buttons.preview(edit),
                 Change::Keyboard(config) => v.keyboard.clone_from(config),
+                Change::TrackingDistance(level) => v.tracking_distance = Some(*level),
                 Change::LowPowerThreshold(level) => v.low_power_threshold = Some(*level),
                 Change::ScrollMode(mode) => v.scroll_mode = Some(*mode),
                 Change::SmartReel(on) => v.smart_reel = Some(*on),
                 Change::ScrollAcceleration(on) => v.scroll_acceleration = Some(*on),
+                Change::PacedEffect(e, c, speed) => {
+                    v.light = Some((*e, *c));
+                    v.effect_speed = Some(*speed);
+                }
                 Change::TimedWave(speed) => {
                     v.timed_wave = Some(*speed);
                     v.wave_delay = None;
@@ -153,6 +188,10 @@ impl Draft {
                 Change::Idle(s) => v.idle = Some(*s),
                 Change::Dpi(x, y) => v.dpi = Some((*x, *y)),
                 Change::Keys(_) => v.light = None,
+                Change::Studio(scene) => {
+                    v.studio = Some(scene.clone());
+                    v.light = None;
+                }
             }
         }
         v
@@ -170,6 +209,7 @@ impl Draft {
 pub struct App {
     native_shell: bool,
     lighting: lighting::Lighting,
+    studio: studio::Editor,
     capture: Option<std::path::PathBuf>,
     capture_sent: bool,
     preview_wave: Option<u16>,
@@ -184,18 +224,25 @@ pub struct App {
     page: Page,
     tab: Tab,
     prefs: Prefs,
+    startup_enabled: std::io::Result<bool>,
+    power_edit: LightingPower,
     glass_preview: Option<u16>,
     audio_poll_after: f64,
     runtime: Option<MacroRuntime>,
     keyboard_runtime: crate::keyboard::Runtime,
+    assigned_macro: Option<MacroRuntime>,
     keyboard_apply_stopped: bool,
     read_only: bool,
     busy: bool,
     writing: bool,
     profile_excluded: std::collections::BTreeSet<(usize, usize)>,
+    profile_update: Option<usize>,
+    profile_capture: bool,
+    setup_edit: Preset,
     applying: std::collections::BTreeSet<String>,
-    last_scan: f64,
+    last_scan: Option<f64>,
     scan_err: String,
+    info_opened_at: f64,
     overlay: Option<Overlay>,
     closing: bool,
     openness: f32,
@@ -282,8 +329,6 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let ctx = &cc.egui_ctx;
         setup(ctx);
-        let (tx, rx) = service::start(ctx.clone());
-        let _ = tx.send(Job::Scan(true));
         let mut alert = None;
         let native_shell = crate::windows::shell::attach(cc).is_ok();
         let stage = cc.gl.as_ref().and_then(|gl| {
@@ -302,7 +347,15 @@ impl App {
             ),
             TextureOptions::LINEAR,
         );
-        let data = storage::load();
+        let profile_capture = std::env::var_os("EMERALD_SNAPSHOT").and_then(|_| {
+            std::env::args()
+                .find(|a| matches!(a.as_str(), "--save-device-profile" | "--edit-setup"))
+        });
+        let data = if profile_capture.is_some() {
+            Ok(Prefs::default())
+        } else {
+            storage::load()
+        };
         let read_only = data.is_err();
         let mut prefs = data.unwrap_or_else(|e| {
             alert = Some((
@@ -315,11 +368,22 @@ impl App {
         });
         // Rules survive restarts. Desktop-wide input interception requires a fresh opt-in.
         prefs.keyboard.enabled = false;
-        Self {
+        let (tx, rx) = if profile_capture.is_some() {
+            // Dialog screenshots have no hardware worker or persistent preferences.
+            (std::sync::mpsc::channel().0, std::sync::mpsc::channel().1)
+        } else {
+            let (tx, rx) = service::start(ctx.clone(), &prefs);
+            crate::windows::tray::connect_service(tx.clone());
+            let _ = tx.send(Job::Scan(true));
+            (tx, rx)
+        };
+        let mut app = Self {
             native_shell,
-            keyboard_runtime: Default::default(),
+            keyboard_runtime: crate::keyboard::Runtime::with_window(cc),
+            assigned_macro: None,
             keyboard_apply_stopped: false,
             lighting: Default::default(),
+            studio: Default::default(),
             capture: std::env::var_os("EMERALD_SNAPSHOT").map(Into::into),
             capture_sent: false,
             wave_launch: crate::wave_launch::Launch::requested(),
@@ -332,9 +396,15 @@ impl App {
             devices: vec![],
             device: String::new(),
             drafts: Default::default(),
-            page: Page::Devices,
+            page: if std::env::args().any(|a| a == "--profiles") {
+                Page::Profiles
+            } else {
+                Page::Devices
+            },
             tab: Tab::Light,
             prefs,
+            startup_enabled: crate::windows::startup::enabled(),
+            power_edit: LightingPower::default(),
             glass_preview: None,
             audio_poll_after: 0.,
             runtime: None,
@@ -342,11 +412,15 @@ impl App {
             busy: true,
             writing: false,
             profile_excluded: Default::default(),
+            profile_update: None,
+            profile_capture: profile_capture.is_some(),
+            setup_edit: Default::default(),
             applying: Default::default(),
-            last_scan: 0.,
+            last_scan: None,
             scan_err: String::new(),
+            info_opened_at: 0.,
             overlay: std::env::args()
-                .any(|a| a == "--preferences")
+                .any(|a| matches!(a.as_str(), "--preferences" | "--settings"))
                 .then_some(Overlay::Options),
             closing: false,
             openness: 0.,
@@ -362,7 +436,11 @@ impl App {
             sys_reduce: system_reduced(),
             phase: 0.,
             intro: 0.,
+        };
+        if let Some(view) = profile_capture {
+            app.profile_capture_dialog(view == "--edit-setup", ctx);
         }
+        app
     }
     fn select(&mut self, d: &Device, time: f64) {
         self.device = d.key.clone();
@@ -377,7 +455,14 @@ impl App {
     }
     fn stop_wave_streams(&mut self) {
         let (tx, rx) = std::sync::mpsc::channel();
-        if self.tx.send(Job::Stop(tx)).is_ok() {
+        if self
+            .tx
+            .send(Job::Stop {
+                shutdown: false,
+                done: tx,
+            })
+            .is_ok()
+        {
             let _ = rx.recv_timeout(Duration::from_secs(3));
         }
     }
@@ -401,8 +486,22 @@ impl App {
         }
     }
     fn open(&mut self, m: Overlay, ctx: &Context) {
-        if self.overlay.is_none() {
+        if let Overlay::Choices(_, _, anchor) = &m {
+            if matches!(&self.overlay, Some(Overlay::Choices(_, _, current)) if current == anchor) {
+                self.closing = !self.closing;
+                ctx.request_repaint();
+                return;
+            }
+            self.openness = 0.;
+            self.focus_back = Some(*anchor);
+        } else if self.overlay.is_none() {
             self.focus_back = ctx.memory(|m| m.focused());
+        }
+        if matches!(m, Overlay::Options) {
+            self.startup_enabled = crate::windows::startup::enabled();
+        }
+        if matches!(m, Overlay::Info(_)) {
+            self.info_opened_at = ctx.input(|i| i.time);
         }
         self.overlay = Some(m);
         self.closing = false;
@@ -411,6 +510,16 @@ impl App {
     }
     fn open_pairing(&mut self, ctx: &Context) {
         self.open(Overlay::Pairing, ctx);
+    }
+    fn open_lighting_power(&mut self, d: &Device, ctx: &Context) {
+        self.power_edit = self
+            .prefs
+            .lighting_power
+            .get(&d.key)
+            .copied()
+            .unwrap_or_default();
+        self.power_edit.minutes = self.power_edit.minutes();
+        self.open(Overlay::LightingPower(d.clone()), ctx);
     }
 
     fn update_keyboard(&mut self, ctx: &Context) {
@@ -429,6 +538,7 @@ impl App {
                             config.enabled = false;
                         }
                     }
+                    s.result_since = Some(std::time::Instant::now());
                     s.result = Some((self.keyboard_runtime.status().into(), true));
                 }
             }
@@ -438,6 +548,10 @@ impl App {
         }
     }
     fn save(&mut self, p: Prefs) -> bool {
+        if self.profile_capture {
+            self.modal_error = "Screenshot previews cannot save preferences.".into();
+            return false;
+        }
         if self.read_only {
             self.modal_error =
                 "Saving is disabled because the preferences could not be read.".into();
@@ -453,10 +567,13 @@ impl App {
     fn events(&mut self, ctx: &Context, time: f64) {
         while let Ok(e) = self.rx.try_recv() {
             match e {
+                Update::Power(key, status) => {
+                    self.drafts.entry(key).or_default().power_status = status
+                }
                 Update::Buttons(key, buttons) => {
                     let s = self.drafts.entry(key).or_default();
                     s.live.buttons = buttons;
-                    s.buttons_loaded = true;
+                    s.buttons_read_at = Some(time);
                 }
                 Update::MouseLink(key, state) => {
                     let s = self.drafts.entry(key).or_default();
@@ -464,6 +581,7 @@ impl App {
                     s.refresh_mouse = matches!(state, service::MouseLink::Resumed);
                     if s.lighting_paused {
                         s.live.light = None;
+                        s.live.studio = None;
                         s.live.timed_wave = None;
                         s.live.note.clear();
                     }
@@ -474,10 +592,13 @@ impl App {
                         s.refresh_mouse = false;
                         s.live.timed_wave = None;
                         s.live.light = None;
+                        s.live.studio = None;
+                        s.result_since = Some(std::time::Instant::now());
                         s.result = Some((format!("Lighting stopped · {why}"), true));
                     }
                 }
                 Update::Devices(mut devs) => {
+                    self.last_scan = Some(time);
                     self.scan_err.clear();
                     if inventory::remember(&mut devs, &mut self.prefs)
                         && !self.read_only
@@ -491,7 +612,8 @@ impl App {
                             && let Some(draft) = self.drafts.get_mut(&d.key)
                         {
                             draft.live = Reading::default();
-                            draft.buttons_loaded = false;
+                            draft.sampled_at = None;
+                            draft.buttons_read_at = None;
                         }
                         self.drafts.entry(d.key.clone()).or_insert_with(|| {
                             let mut draft = Draft {
@@ -526,9 +648,13 @@ impl App {
                         }
                     }
                     if !devs.iter().any(|d| d.key == self.device) {
-                        let preferred = std::env::args().find_map(|a| {
-                            u16::from_str_radix(a.strip_prefix("--device=")?, 16).ok()
-                        });
+                        let key_painter = self.capture.is_some()
+                            && std::env::args().any(|arg| arg == "--key-painter");
+                        let preferred = std::env::args()
+                            .find_map(|a| {
+                                u16::from_str_radix(a.strip_prefix("--device=")?, 16).ok()
+                            })
+                            .or(key_painter.then_some(0x0228));
                         if let Some(first) = devs
                             .iter()
                             .find(|d| Some(d.pid) == preferred)
@@ -538,10 +664,18 @@ impl App {
                             if std::env::args().any(|arg| arg == "--device-info") {
                                 self.open(Overlay::Info(first.clone()), ctx);
                             }
-                            if std::env::args().any(|arg| arg == "--customize")
+                            if key_painter && first.blackwidow() {
+                                self.tab = Tab::Keys;
+                            } else if std::env::args().any(|arg| arg == "--customize")
                                 && (first.basilisk() || first.blackwidow())
                             {
                                 self.tab = Tab::Customize;
+                            } else if self.capture.is_some()
+                                && std::env::args().any(|arg| arg == "--lighting-power")
+                                && crate::hardware::power_supported(first)
+                            {
+                                self.tab = Tab::Light;
+                                self.open_lighting_power(first, ctx);
                             } else if std::env::args().any(|arg| arg == "--lighting")
                                 && !first.effects.is_empty()
                             {
@@ -556,12 +690,18 @@ impl App {
                         }
                     }
                     for (key, s) in &mut self.drafts {
-                        if s.lighting_paused && !devs.iter().any(|d| d.key == *key) {
-                            s.lighting_paused = false;
-                            s.result = None;
+                        if !devs.iter().any(|d| d.key == *key) {
+                            s.sampled_at = None;
+                            s.buttons_read_at = None;
+                            s.live = Reading::default();
+                            if s.lighting_paused {
+                                s.lighting_paused = false;
+                                s.result = None;
+                            }
                         }
                     }
                     self.devices = devs;
+                    self.studio_snapshot(ctx);
                 }
                 Update::AudioState(key, state) => {
                     self.audio_poll_after = time + 2.;
@@ -583,7 +723,12 @@ impl App {
                         v.keyboard.clone_from(&self.prefs.keyboard);
                     }
                     let s = self.drafts.entry(key).or_default();
-                    s.buttons_loaded = v.buttons.profile.is_some() || !v.buttons.note.is_empty();
+                    s.sampled_at = Some(time);
+                    if v.buttons.profile.is_some() || !v.buttons.note.is_empty() {
+                        s.buttons_read_at = Some(time);
+                    } else {
+                        v.buttons = std::mem::take(&mut s.live.buttons);
+                    }
                     s.previous_wave = s.saved_pace();
                     s.accepted
                         .retain(|c| service::matches_value(&v, c).is_none());
@@ -631,10 +776,21 @@ impl App {
                     self.applying.remove(&key);
                     self.lighting
                         .record(&key, &text, warn, !confirmed.is_empty());
+                    let remember_level = self
+                        .devices
+                        .iter()
+                        .find(|d| d.key == key)
+                        .is_some_and(crate::hardware::remembers_brightness);
                     let s = self.drafts.entry(key.clone()).or_default();
                     let mut last = self.prefs.last_wave.get(&key).copied();
                     let mut pace = s.saved_pace();
+                    let mut brightness = self.prefs.lighting_levels.get(&key).copied();
                     for op in confirmed {
+                        if let Change::Brightness(level) = op
+                            && remember_level
+                        {
+                            brightness = Some(level);
+                        }
                         if let Change::RainbowWave(speed) | Change::TimedWave(speed) = &op {
                             pace = Some(*speed);
                         }
@@ -660,15 +816,20 @@ impl App {
                             service::set(&mut s.accepted, op);
                         }
                     }
+                    s.result_since = Some(std::time::Instant::now());
                     s.result = Some((text.clone(), warn));
                     s.previous_wave = pace;
                     if !self.read_only
                         && (last != self.prefs.last_wave.get(&key).copied()
-                            || pace != self.prefs.wave_speeds.get(&key).copied())
+                            || pace != self.prefs.wave_speeds.get(&key).copied()
+                            || brightness != self.prefs.lighting_levels.get(&key).copied())
                     {
                         let mut prefs = self.prefs.clone();
                         if let Some(rate) = pace {
                             prefs.wave_speeds.insert(key.clone(), rate);
+                        }
+                        if let Some(level) = brightness {
+                            prefs.lighting_levels.insert(key.clone(), level);
                         }
                         if let Some(rate) = last {
                             prefs.last_wave.insert(key.clone(), rate);
@@ -692,9 +853,11 @@ impl App {
                         log.push(format!("{model}\n{text}"));
                     }
                 }
-                Update::Error(e) => self.scan_err = e,
+                Update::Error(e) => {
+                    self.last_scan = Some(time);
+                    self.scan_err = e;
+                }
                 Update::Done => {
-                    self.last_scan = time;
                     self.busy = false;
                     self.writing = false;
                     self.applying.clear();
@@ -744,12 +907,18 @@ impl App {
                         self.open_lighting_batch(&d, change, ctx);
                     }
                     if let Some(log) = self.group_log.take() {
-                        self.alert = Some(("Profile results".into(), log.join("\n\n")));
+                        let heading = if std::mem::take(&mut self.studio.applying) {
+                            "Scene results"
+                        } else {
+                            "Profile results"
+                        };
+                        self.alert = Some((heading.into(), log.join("\n\n")));
                     }
                 }
             }
         }
         self.update_keyboard(ctx);
+        self.apply_key_assignments();
         if self.overlay.is_none() && self.lighting.results_waiting() {
             self.open(Overlay::LightingBatch, ctx);
         }
@@ -778,13 +947,18 @@ impl App {
                 .map_or(Job::Scan(false), |d| Job::Read(d.clone()));
             self.send(job);
         }
+        let info = matches!(self.overlay, Some(Overlay::Info(_)));
         if !self.busy
             && (self.wave_launch.is_some()
                 || (!crate::windows::tray::background()
-                    && self.overlay.is_none()
+                    && (self.overlay.is_none() || info)
                     && ctx.input(|i| i.focused)))
         {
-            if self.page == Page::Devices && self.tab == Tab::Audio && !self.device.is_empty() {
+            if !info
+                && self.page == Page::Devices
+                && self.tab == Tab::Audio
+                && !self.device.is_empty()
+            {
                 if time >= self.audio_poll_after
                     && self.tx.send(Job::PollAudio(self.device.clone())).is_ok()
                 {
@@ -794,20 +968,66 @@ impl App {
             }
             // A paused lighting worker already checks its own dock and
             // requests fresh readings on wake. Avoid duplicate fast scans.
-            let interval = if self.page == Page::Devices
-                && self.devices.iter().any(|d| {
+            let interval = if self.devices.is_empty()
+                || self.devices.iter().any(|d| {
                     d.waiting && !self.drafts.get(&d.key).is_some_and(|s| s.lighting_paused)
                 }) {
                 2.
             } else {
                 20.
             };
-            if time - self.last_scan >= interval {
+            let discover_after = self.last_scan.map_or(time, |at| at + interval);
+            if time >= discover_after {
                 self.sys_reduce = system_reduced();
                 self.send(Job::Scan(false));
+            } else if self.page == Page::Devices
+                && self.capture.is_none()
+                && self.wave_launch.is_none()
+            {
+                self.poll_device(ctx, time);
             }
             ctx.request_repaint_after(Duration::from_secs_f64(
-                (interval - (time - self.last_scan)).clamp(0.3, interval),
+                (discover_after - time).clamp(0.3, interval),
+            ));
+        }
+    }
+
+    fn poll_device(&mut self, ctx: &Context, time: f64) {
+        let info = if let Some(Overlay::Info(d)) = &self.overlay {
+            Some(d)
+        } else {
+            None
+        };
+        let key = info.map_or(&self.device, |d| &d.key);
+        let Some(d) = self.devices.iter().find(|d| &d.key == key && !d.waiting) else {
+            return;
+        };
+        let Some(draft) = self.drafts.get(&d.key) else {
+            return;
+        };
+        if ctx.memory(|m| m.any_popup_open()) || ctx.input(|i| i.pointer.any_down()) {
+            return;
+        }
+        let opened_at = info.map_or(self.intro, |_| self.info_opened_at);
+        let sample_after =
+            draft.sampled_at.map_or(
+                time,
+                |at| {
+                    if opened_at - at >= 3. { time } else { at + 30. }
+                },
+            );
+        let buttons_after = if info.is_none() && self.tab == Tab::Customize && d.basilisk() {
+            draft.buttons_read_at.map_or(time, |at| at + 20.)
+        } else {
+            f64::INFINITY
+        };
+        if time >= buttons_after {
+            self.send(Job::Buttons(d.clone()));
+        } else if time >= sample_after {
+            self.send(Job::Read(d.clone()));
+        } else {
+            ctx.request_repaint_after(Duration::from_secs_f64(
+                sample_after.min(buttons_after) - time,
             ));
         }
     }
@@ -837,7 +1057,7 @@ impl App {
         );
         title(p, 79., 46., "Emerald", 23., WHITE);
         let width = crate::windows::shell::NAV_WIDTH;
-        let step = (width - 10.) / 3.;
+        let step = (width - 10.) / 4.;
         let x = (w - width) * 0.5 + 5.;
         self.pane(p, at(x - 5., 23., width, 50.), 25.);
         let selected = ctx.animate_value_with_time(
@@ -848,6 +1068,7 @@ impl App {
         self.lens(p, at(x + selected * step, 28., step, 40.));
         for (i, (page, label, code)) in [
             (Page::Devices, "Devices", 0xe772),
+            (Page::Studio, "Studio", 0xe790),
             (Page::Profiles, "Profiles", 0xf0e2),
             (Page::Macros, "Macros", 0xe756),
         ]

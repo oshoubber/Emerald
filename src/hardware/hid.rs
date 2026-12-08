@@ -94,7 +94,7 @@ impl HidHandle {
         if (caps.UsagePage, caps.Usage, caps.FeatureReportByteLength)
             != (endpoint.usage_page, endpoint.usage, endpoint.feature_len)
         {
-            return Err("The HID control interface changed. Refresh devices.".into());
+            return Err("The device control interface changed. Wait for it to reconnect.".into());
         }
         handle.feature_len = usize::from(caps.FeatureReportByteLength);
         handle.exchange_lock = &EXCHANGE[usize::from(endpoint.pid & 255)];
@@ -388,7 +388,9 @@ impl HidHandle {
 pub(super) fn volatile_frame(p: &[u8; 90], compact: bool) -> bool {
     p[6] == 0x0f
         && p[8] == 0
-        && ((p[7] == 3 && p[5] >= 5) || (p[7] == 2 && p[5] >= 6 && p[10] == 8))
+        && ((p[7] == 3 && p[5] >= 5)
+            || (p[7] == 2 && p[5] >= 6 && p[10] == 8)
+            || (!compact && p[1] == 0x3f && p[5] == 9 && p[7..14] == [2, 0, 0, 1, 0, 0, 1]))
         && if compact {
             p[1] == 0x52 && p[5] <= 54
         } else {

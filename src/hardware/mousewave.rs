@@ -6,8 +6,8 @@ use crate::hardware::{attached_device, patterns::Frame};
 
 // DevicePos order and MatrixPos columns from Synapse 4's AddDevice LED
 // layouts (171 and 164). The mouse logo and wheel are both in the middle.
-const MOUSE_X: [u8; 13] = [2, 2, 0, 0, 0, 0, 0, 2, 4, 4, 4, 4, 4];
-const DOCK_X: [u8; 8] = [0, 1, 2, 2, 2, 1, 0, 0];
+pub(in crate::hardware) const MOUSE_X: [u8; 13] = [2, 2, 0, 0, 0, 0, 0, 2, 4, 4, 4, 4, 4];
+pub(in crate::hardware) const DOCK_X: [u8; 8] = [0, 1, 2, 2, 2, 1, 0, 0];
 
 pub(in crate::hardware) fn supported(d: &Device) -> bool {
     matches!(
@@ -50,7 +50,7 @@ fn restore_args(led: u8, reply: &Reply) -> Vec<u8> {
 
 // OpenRazer razer_chroma_standard_get_serial. Only keep the identity in
 // memory, for the lifetime of this stream. Never log the serial.
-type Serial = [u8; 22];
+pub(super) type Serial = [u8; 22];
 fn serial(h: &HidHandle, tx: u8) -> Option<Serial> {
     let reply = command(h, tx, 0, 0x82, &[0; 22]).ok()?;
     parse_serial(&reply[8..30])
@@ -71,7 +71,7 @@ fn parse_serial(bytes: &[u8]) -> Option<Serial> {
     Some(value)
 }
 
-fn mouse_identity(s: &Session) -> Option<Serial> {
+pub(super) fn mouse_identity(s: &Session) -> Option<Serial> {
     let dock = serial(&s.hid, DOCK_TX)?;
     serial(&s.hid, MOUSE_TX).filter(|id| *id != dock)
 }
@@ -107,7 +107,9 @@ impl Link {
                     .ok_or("Couldn't identify the original mouse. Reapply lighting.")?;
                 match identity() {
                     Some(current) if current == original => Ok(true),
-                    Some(_) => Err("Different mouse detected. Refresh devices.".into()),
+                    Some(_) => {
+                        Err("A different mouse connected. Select it when it appears.".into())
+                    }
                     None => {
                         self.retry("Couldn't verify the returning mouse. Reapply lighting.".into())
                     }
@@ -115,7 +117,7 @@ impl Link {
             }
             Ok(Some(_)) => {
                 self.paused = true;
-                Err("Different mouse detected. Refresh devices.".into())
+                Err("A different mouse connected. Select it when it appears.".into())
             }
             Ok(None) => {
                 self.paused = true;
@@ -184,20 +186,24 @@ impl Stream {
 
     fn can_restore(&self) -> bool {
         !self.s.via_dock
-            || (!self.link.paused
-                && self.link.id.is_some()
+            || (self.link.id.is_some()
                 && paired(&self.s.hid) == Ok(Some(WIRELESS))
                 && self.link.id == mouse_identity(&self.s))
     }
 
+    pub(in crate::hardware) fn ready(&mut self) -> Result<bool, String> {
+        if !self.s.via_dock {
+            return Ok(true);
+        }
+        self.link
+            .ready(paired(&self.s.hid), || mouse_identity(&self.s))
+    }
+
     pub(in crate::hardware) fn draw(&mut self, frame: Frame) -> Result<bool, String> {
-        if self.s.via_dock
-            && !self
-                .link
-                .ready(paired(&self.s.hid), || mouse_identity(&self.s))?
-        {
+        if !self.ready()? {
             return Ok(false);
         }
+        let slow = frame.still();
         let frame = row(self.s.dock, frame);
         let first = !self.sent;
         self.sent = true;
@@ -213,7 +219,7 @@ impl Stream {
         // write. Check ACKs roughly once per second to catch a sleeping
         // mouse even when its USB receiver stays connected. The pairing
         // check above still runs on every frame through a dock.
-        let verify = first || self.link.paused || self.frames_since_ack == 24;
+        let verify = first || slow || self.link.paused || self.frames_since_ack == 24;
         self.frames_since_ack = if verify { 0 } else { self.frames_since_ack + 1 };
         match self.s.hid.wave_frame(0, &[frame], verify) {
             Ok(()) => {
@@ -229,6 +235,10 @@ impl Stream {
     pub(in crate::hardware) fn yield_to_synapse(&mut self) {
         self.return_dock_to_normal = false;
         self.sent = false;
+    }
+
+    pub(in crate::hardware) fn verify_after_power_pause(&mut self) {
+        self.link.paused |= self.s.via_dock;
     }
 }
 
@@ -331,5 +341,36 @@ mod tests {
         assert_eq!(restore_args(0, &previous), [0, 0, 4, 2, 88, 0]);
         let custom = razer_payload(0x1f, 15, 0x82, &[4, 10, 8]);
         assert_eq!(&restore_args(10, &custom)[..3], &[0, 10, 4]);
+    }
+
+    #[test]
+    fn studio_wheel_ripple_and_dock_tidal_reach_separate_report_addresses() {
+        use crate::model::Brush;
+        let mut leds = vec![Brush::default(); 13];
+        leds[0].effect = Effect::Ripple;
+        let mouse = |time| row(false, Frame::test_studio(WIRELESS, leds.clone(), 0., time));
+        assert_eq!(mouse(0.)[1], MOUSE_TX);
+        assert_eq!(&mouse(0.)[13..16], &Brush::default().color);
+        assert_eq!(&mouse(0.8)[13..16], &[0; 3]);
+        assert_eq!(mouse(0.)[16..52], mouse(0.8)[16..52]);
+        let dock = |time| {
+            row(
+                true,
+                Frame::test_studio(
+                    DOCK,
+                    vec![
+                        Brush {
+                            effect: Effect::Tidal,
+                            ..Brush::default()
+                        };
+                        8
+                    ],
+                    0.,
+                    time,
+                ),
+            )
+        };
+        assert_eq!(dock(0.)[1], DOCK_TX);
+        assert_ne!(dock(0.)[13..37], dock(0.8)[13..37]);
     }
 }

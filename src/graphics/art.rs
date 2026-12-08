@@ -4,6 +4,7 @@ use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, Vec
 
 const KEYBOARD_SIZE: Vec2 = vec2(620.0, 218.0);
 const KEY_LABEL: Color32 = rgb(211, 231, 219);
+const SHIFT_LABEL: Color32 = rgb(156, 186, 168);
 
 /// Draws the ANSI BlackWidow Elite with row-major hardware colors and reports the LED under the pointer.
 fn draw_keys(
@@ -56,7 +57,12 @@ fn draw_keyboard(
 ) -> Option<(usize, String)> {
     let painter = painter.with_clip_rect(rect);
     let art = KeyPainter::fit(&painter, rect, pointer, &key_color)?;
-    keyboard(&art);
+    let base = box_at(13.0, 15.0, 592.0, 185.0);
+    art.fill(base, 10.0, rgb(7, 17, 14));
+    art.frame(base, 10.0, 1.05, rgb(66, 100, 84));
+    for tile in tiles() {
+        paint_tile(&art, tile);
+    }
     art.hovered.into_inner()
 }
 
@@ -191,6 +197,31 @@ impl<'a> KeyPainter<'a> {
             color,
         );
     }
+
+    fn paired_legend(&self, center: Pos2, primary: &str, shifted: &str) {
+        let center = self.point(center);
+        let pixels = self.painter.ctx().pixels_per_point();
+        let gap = (1.2 * self.scale * pixels).ceil() / pixels;
+        let layout = |text: &str, size: f32, color| {
+            self.painter.layout_no_wrap(
+                text.to_owned(),
+                FontId::monospace((size * self.scale).max(2.5)),
+                color,
+            )
+        };
+        let upper = layout(shifted, 6.3, SHIFT_LABEL);
+        let lower = layout(primary, 8.3, KEY_LABEL);
+        // Center the actual ink so descenders and unusually tall symbols clear each other.
+        let mut top =
+            center.y - (upper.mesh_bounds.height() + lower.mesh_bounds.height() + gap) * 0.5;
+        for (galley, color) in [(upper, SHIFT_LABEL), (lower, KEY_LABEL)] {
+            let ink = galley.mesh_bounds;
+            let x = ((center.x - ink.center().x) * pixels).round() / pixels;
+            let y = ((top - ink.top()) * pixels).round() / pixels;
+            self.painter.galley(pos2(x, y), galley, color);
+            top = y + ink.bottom() + gap;
+        }
+    }
 }
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
@@ -217,7 +248,32 @@ fn box_at(x: f32, y: f32, width: f32, height: f32) -> Rect {
 
 const KEY_STEP: f32 = 25.2;
 
-fn key(art: &KeyPainter<'_>, x: f32, y: f32, height: f32, col: usize, spec: (&str, &str, f32)) {
+pub struct Tile {
+    pub index: usize,
+    pub housing: Rect,
+    pub label: &'static str,
+    shifted: &'static str,
+    radius: f32,
+}
+
+/// Shared physical layout for painting, remapping, and Studio selection.
+pub fn tiles() -> &'static [Tile] {
+    static LAYOUT: std::sync::OnceLock<Vec<Tile>> = std::sync::OnceLock::new();
+    LAYOUT.get_or_init(|| {
+        let mut out = Vec::new();
+        keyboard(&mut out);
+        out
+    })
+}
+
+fn key(
+    art: &mut Vec<Tile>,
+    x: f32,
+    y: f32,
+    height: f32,
+    col: usize,
+    spec: (&'static str, &'static str, f32),
+) {
     let (label, shifted, width) = spec;
     let index = y.round().max(0.0) as usize * 22 + col;
     let x = 24.0 + x * KEY_STEP;
@@ -225,7 +281,24 @@ fn key(art: &KeyPainter<'_>, x: f32, y: f32, height: f32, col: usize, spec: (&st
     let width = width * KEY_STEP - 2.5;
     let height = height * KEY_STEP - 2.9;
     let housing = box_at(x, y, width, height);
-    art.key_tile(housing, 3.2, index);
+    art.push(Tile {
+        index,
+        housing,
+        label,
+        shifted,
+        radius: 3.2,
+    });
+}
+
+fn paint_tile(art: &KeyPainter<'_>, tile: &Tile) {
+    let Tile {
+        index,
+        housing,
+        label,
+        shifted,
+        radius,
+    } = *tile;
+    art.key_tile(housing, radius, index);
     let label_position = housing.center();
     let size = if label.chars().count() > 3 {
         7.0
@@ -234,27 +307,28 @@ fn key(art: &KeyPainter<'_>, x: f32, y: f32, height: f32, col: usize, spec: (&st
     } else {
         9.3
     };
-    if shifted.is_empty() {
+    if (18..=21).contains(&index) {
+        art.legend(
+            label_position,
+            label,
+            if index == 21 { 7.0 } else { 7.1 },
+            KEY_LABEL,
+        );
+    } else if shifted.is_empty() {
         art.legend(label_position, label, size, KEY_LABEL);
     } else {
-        art.legend(
-            label_position - vec2(0.0, 3.25),
-            shifted,
-            6.3,
-            rgb(156, 186, 168),
-        );
-        art.legend(label_position + vec2(0.0, 3.35), label, 8.3, KEY_LABEL);
+        art.paired_legend(label_position, label, shifted);
     }
-    art.key_hover(housing, 3.2, index, label);
+    art.key_hover(housing, radius, index, label);
 }
 
 fn keys(
-    art: &KeyPainter<'_>,
+    art: &mut Vec<Tile>,
     mut x: f32,
     y: f32,
     height: f32,
     column: usize,
-    row: &[(&str, &str, f32)],
+    row: &[(&'static str, &'static str, f32)],
 ) {
     for (offset, &spec) in row.iter().enumerate() {
         key(art, x, y, height, column + offset, spec);
@@ -262,7 +336,7 @@ fn keys(
     }
 }
 
-fn key_name(index: usize, label: &str) -> String {
+pub fn key_name(index: usize, label: &str) -> String {
     const NAMES: &[(usize, &str)] = &[
         (1, "Escape"),
         (15, "Print Screen"),
@@ -304,11 +378,7 @@ fn key_name(index: usize, label: &str) -> String {
     label.to_owned()
 }
 
-fn keyboard(art: &KeyPainter<'_>) {
-    let base = box_at(13.0, 15.0, 592.0, 185.0);
-    art.fill(base, 10.0, rgb(7, 17, 14));
-    art.frame(base, 10.0, 1.05, rgb(66, 100, 84));
-
+fn keyboard(art: &mut Vec<Tile>) {
     // The hardware has gaps within multiple rows. See OpenRGB's 0228 overlay
     // in RazerDevices.cpp applied to the full ANSI KeyboardLayoutManager map.
     for (index, label) in [
@@ -513,23 +583,91 @@ fn keyboard(art: &KeyPainter<'_>) {
     for (index, symbol) in ["◀", "Ⅱ", "▶"].iter().enumerate() {
         let center = pos2(520.0 + 19.0 * index as f32, 36.5);
         let bounds = Rect::from_center_size(center, Vec2::splat(15.0));
-        art.key_tile(bounds, 4.0, 18 + index);
-        art.legend(center, symbol, 7.1, KEY_LABEL);
-        art.key_hover(bounds, 4.0, 18 + index, symbol);
+        art.push(Tile {
+            index: 18 + index,
+            housing: bounds,
+            label: symbol,
+            shifted: "",
+            radius: 4.0,
+        });
     }
     let dial = pos2(583.5, 36.5);
     let dial_bounds = Rect::from_center_size(dial, Vec2::splat(24.5));
-    art.key_tile(dial_bounds, 5.0, 21);
-    art.legend(dial, "Mute", 7.0, KEY_LABEL);
-    art.key_hover(dial_bounds, 5.0, 21, "Mute");
+    art.push(Tile {
+        index: 21,
+        housing: dial_bounds,
+        label: "Mute",
+        shifted: "",
+        radius: 5.0,
+    });
     let badge_bounds = box_at(307.8, 187.5, 13.3, 4.0).expand(1.6);
-    art.key_tile(badge_bounds, 3.5, 121);
-    art.key_hover(badge_bounds, 3.5, 121, "Badge Light");
+    art.push(Tile {
+        index: 121,
+        housing: badge_bounds,
+        label: "",
+        shifted: "",
+        radius: 3.5,
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paired_legends_have_clear_pixel_spacing_at_every_window_and_display_scale() {
+        for scale in [0.55, 0.7, 1.0, 1.4, 2.0] {
+            for pixels in [1.0, 1.25, 1.5, 2.0, 2.5] {
+                let context = egui::Context::default();
+                let rect = Rect::from_min_size(pos2(0.37, 0.62), KEYBOARD_SIZE * scale);
+                let mut input = egui::RawInput {
+                    screen_rect: Some(rect),
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(pixels);
+                let frame = context.run(input, |context| {
+                    let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new("keys"));
+                    let painter = context.layer_painter(layer);
+                    draw_keys(&painter, rect, &[], None);
+                });
+                let mut tile = Rect::NOTHING;
+                let mut shifted = None;
+                let mut checked = 0;
+                let mut checked_nine = false;
+                for shape in frame.shapes {
+                    match shape.shape {
+                        egui::Shape::Rect(shape) => tile = shape.rect,
+                        egui::Shape::Text(shape) if shape.fallback_color == SHIFT_LABEL => {
+                            shifted = Some(shape);
+                        }
+                        egui::Shape::Text(shape) => {
+                            if let Some(symbol) = shifted.take() {
+                                let upper = symbol.visual_bounding_rect();
+                                let lower = shape.visual_bounding_rect();
+                                assert!(upper.bottom() + pixels.recip() - 0.001 <= lower.top());
+                                assert!(
+                                    tile.contains_rect(upper) && tile.contains_rect(lower),
+                                    "{} and {} overflow at {scale} scale and {pixels} DPI in {tile:?}: {upper:?} {lower:?}",
+                                    symbol.galley.text(),
+                                    shape.galley.text()
+                                );
+                                checked += 1;
+                                checked_nine |=
+                                    symbol.galley.text() == "(" && shape.galley.text() == "9";
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                assert_eq!(checked, 21);
+                assert!(checked_nine);
+            }
+        }
+    }
 
     #[test]
     fn paints_every_key_crossed_between_pointer_samples() {

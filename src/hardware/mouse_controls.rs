@@ -7,7 +7,7 @@
 //! https://github.com/gh123man/OpenSnek/blob/main/docs/protocol/USB_PROFILE_CRUD_SPEC.md
 
 use super::{Reply, Session};
-use crate::model::{Change, Reading, ScrollMode};
+use crate::model::{Change, Reading, ScrollMode, TrackingDistance};
 
 const POWER_CLASS: u8 = 0x07;
 const SET_THRESHOLD: u8 = 0x01;
@@ -53,7 +53,45 @@ fn scroll(session: &Session, profile: u8, setter: u8) -> Result<bool, String> {
     scroll_flag(&reply, profile)
 }
 
+// Symmetric smart tracking, sensor selector 00 04. Verified separately from the setter reply.
+// https://github.com/geezmolycos/razerqdhid/blob/main/docs/cmd_sensor-en.md#get_sensor_lift
+fn decode_tracking(args: &[u8]) -> Result<TrackingDistance, String> {
+    match args {
+        [0, 4, 1, 0] => Ok(TrackingDistance::Low),
+        [0, 4, 1, 1] => Ok(TrackingDistance::Medium),
+        [0, 4, 1, 2] => Ok(TrackingDistance::High),
+        _ => Err("The sensor is using a different calibration mode.".into()),
+    }
+}
+
+fn tracking(session: &Session) -> Result<TrackingDistance, String> {
+    let reply = session.send(0x0b, 0x8b, &[0, 4, 0, 0])?;
+    decode_tracking(&reply[8..12])
+}
+
+pub(super) fn set_tracking(session: &Session, distance: TrackingDistance) -> Result<(), String> {
+    if tracking(session)? == distance {
+        return Ok(());
+    }
+    let level = match distance {
+        TrackingDistance::Low => 0,
+        TrackingDistance::Medium => 1,
+        TrackingDistance::High => 2,
+    };
+    // A lighting frame can replace the acknowledgement after the sensor accepted the write.
+    let ack = session.send(0x0b, 0x0b, &[0, 4, 1, level]);
+    for _ in 0..3 {
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        if tracking(session) == Ok(distance) {
+            return Ok(());
+        }
+    }
+    ack?;
+    Err("The mouse did not confirm the tracking distance.".into())
+}
+
 pub(super) fn read(session: &Session, value: &mut Reading) {
+    value.tracking_distance = tracking(session).ok();
     value.low_power_threshold = threshold(session).ok();
     if let Ok(profile) = session.active_profile() {
         value.scroll_mode = scroll(session, profile, SET_SCROLL_MODE)
@@ -94,7 +132,10 @@ pub(super) fn set_scroll(session: &Session, change: &Change) -> Result<(), Strin
         return Ok(());
     }
     if session.active_profile()? != profile {
-        return Err("The active mouse profile changed. Refresh and try again.".into());
+        return Err(
+            "The active mouse profile changed. Wait for the controls to update and try again."
+                .into(),
+        );
     }
     session.send(SCROLL_CLASS, setter, &[profile, u8::from(enabled)])?;
     if scroll(session, profile, setter)? != enabled {
@@ -106,6 +147,30 @@ pub(super) fn set_scroll(session: &Session, change: &Change) -> Result<(), Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "Requires an awake Basilisk V3 Pro; reads its sensor mode"]
+    fn basilisk_tracking_readback() {
+        let d = crate::hardware::discover()
+            .unwrap()
+            .into_iter()
+            .find(|d| d.basilisk() && !d.waiting)
+            .expect("awake Basilisk");
+        let group = crate::hardware::attached_device(&d).unwrap();
+        let session = Session::open(&d, &group.endpoints).unwrap();
+        let reply = session.send(0x0b, 0x8b, &[0, 4, 0, 0]).unwrap();
+        eprintln!("Sensor mode report: {:02x?}", &reply[5..12]);
+    }
+
+    #[test]
+    fn tracking_presets_require_the_symmetric_sensor_mode() {
+        assert_eq!(decode_tracking(&[0, 4, 1, 0]), Ok(TrackingDistance::Low));
+        assert_eq!(decode_tracking(&[0, 4, 1, 1]), Ok(TrackingDistance::Medium));
+        assert_eq!(decode_tracking(&[0, 4, 1, 2]), Ok(TrackingDistance::High));
+        for other in [[0, 0, 0, 0], [0, 4, 2, 1], [0, 4, 1, 3]] {
+            assert!(decode_tracking(&other).is_err());
+        }
+    }
 
     #[test]
     fn low_power_threshold_uses_full_vendor_range() {

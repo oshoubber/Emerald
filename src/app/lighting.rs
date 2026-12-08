@@ -69,7 +69,7 @@ impl Lighting {
 
 fn effect_of(change: &Change) -> Option<Effect> {
     match change {
-        Change::Light(effect, _) => Some(*effect),
+        Change::Light(effect, _) | Change::PacedEffect(effect, _, _) => Some(*effect),
         Change::RainbowWave(_) | Change::TimedWave(_) => Some(Effect::Wave),
         _ => None,
     }
@@ -88,6 +88,8 @@ pub(super) fn source_change(device: &Device, draft: &Draft) -> Option<Change> {
     }
     let change = if let Some(edit) = draft.latest("Lighting") {
         edit.clone()
+    } else if let (Some(speed), Some((e, c))) = (draft.live.effect_speed, draft.live.light) {
+        Change::PacedEffect(e, c, speed)
     } else if let Some(speed) = draft.live.timed_wave {
         Change::TimedWave(speed)
     } else {
@@ -500,6 +502,7 @@ fn effect_card(u: &Ui, r: Rect, review: &Review) {
         Change::Light(e, color) if e.colored() => {
             format!("{} · {}", effect_name(effect), hex(color))
         }
+        Change::PacedEffect(e, _, speed) => format!("{} · {speed}% speed", effect_name(e)),
         Change::TimedWave(speed) => {
             format!("Rainbow Wave · {speed}% speed")
         }

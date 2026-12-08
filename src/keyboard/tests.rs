@@ -24,6 +24,80 @@ fn run(e: &mut Engine, events: &[(u16, bool, Action)]) {
 }
 
 #[test]
+fn profile_macro_and_lighting_dispatch_once_on_release_in_the_original_layer() {
+    let config = Config {
+        remaps_enabled: true,
+        standard: [
+            (VK_X, Assignment::Profile("Day".into())),
+            (
+                VK_Y,
+                Assignment::Effect(crate::model::Effect::Breathing, [10, 20, 30]),
+            ),
+        ]
+        .into(),
+        hypershift: [(VK_X, Assignment::Macro("Copy".into()))].into(),
+        ..Config::default()
+    };
+    assert_eq!(
+        serde_json::from_str::<Config>(&serde_json::to_string(&config).unwrap()).unwrap(),
+        config
+    );
+    let command = |source, shifted| Action::Command { source, shifted };
+    let mut engine = Engine::new(&config);
+    run(
+        &mut engine,
+        &[
+            (VK_X, true, Block),
+            (VK_X, true, Block),
+            (VK_X, false, command(VK_X, false)),
+            (VK_CAPITAL, true, Block),
+            (VK_X, true, Block),
+            (VK_Y, true, Block),
+            (VK_CAPITAL, false, Block),
+            (VK_X, true, Block),
+            (VK_X, false, command(VK_X, true)),
+            (VK_Y, false, command(VK_Y, false)),
+        ],
+    );
+    assert!(engine.release_due.iter().all(|b| !b));
+    let mut disabled = Engine::new(&Config {
+        remaps_enabled: false,
+        ..config
+    });
+    run(&mut disabled, &[(VK_X, true, Pass), (VK_X, false, Pass)]);
+}
+
+#[test]
+fn mouse_buttons_share_holds_and_wheel_sends_one_notch_per_press() {
+    let config = Config {
+        remaps_enabled: true,
+        standard: [
+            (VK_X, Assignment::Mouse(MouseAction::Left)),
+            (VK_Y, Assignment::Mouse(MouseAction::Left)),
+            (VK_Z, Assignment::Mouse(MouseAction::ScrollUp)),
+        ]
+        .into(),
+        ..Config::default()
+    };
+    let mut engine = Engine::new(&config);
+    run(
+        &mut engine,
+        &[
+            (VK_X, true, send(0, VK_LBUTTON)),
+            (VK_X, true, Block),
+            (VK_Y, true, Block),
+            (VK_X, false, Block),
+            (VK_Z, true, Action::Wheel(MouseAction::ScrollUp)),
+            (VK_Z, true, Block),
+            (VK_Z, false, Block),
+        ],
+    );
+    assert!(engine.release_due[VK_LBUTTON as usize]);
+    run(&mut engine, &[(VK_Y, false, send(VK_LBUTTON, 0))]);
+    assert!(!engine.release_due[VK_LBUTTON as usize]);
+}
+
+#[test]
 fn config_defaults_and_invalid_settings_never_start_a_worker() {
     let mut c: Config = serde_json::from_str("{}").unwrap();
     assert_eq!(c, Config::default());
@@ -41,16 +115,29 @@ fn config_defaults_and_invalid_settings_never_start_a_worker() {
     runtime.update(&mut c, true);
     assert!(!c.enabled && !runtime.active());
     c.snap_pairs.pop();
-    c.standard.insert(NUM_ENTER, VK_F12);
-    c.hypershift.insert(VK_F2, 0);
+    c.standard.insert(NUM_ENTER, Assignment::Key(VK_F12));
+    c.hypershift.insert(VK_F2, Assignment::Key(0));
     assert!(c.validate().is_ok());
     assert_eq!(
         serde_json::from_str::<Config>(&serde_json::to_string(&c).unwrap()).unwrap(),
         c
     );
-    c.standard.insert(c.layer_key, VK_SHIFT);
+    c.standard.insert(c.layer_key, Assignment::Key(VK_SHIFT));
     assert!(c.validate().is_err());
     assert!(!supported_key(0) && !supported_key(VK_PAUSE) && !supported_key(65535));
+}
+
+#[test]
+fn existing_numeric_assignments_keep_their_saved_format() {
+    let config: Config =
+        serde_json::from_str(r#"{"standard":{"65":68},"hypershift":{"70":0},"snap_enabled":true}"#)
+            .unwrap();
+    assert_eq!(config.standard[&VK_A], Assignment::Key(VK_D));
+    assert_eq!(config.hypershift[&VK_F], Assignment::Key(0));
+    assert!(config.snap_enabled);
+    let saved = serde_json::to_value(&config).unwrap();
+    assert_eq!(saved["standard"]["65"], VK_D);
+    assert_eq!(saved["hypershift"]["70"], 0);
 }
 
 #[test]
@@ -58,8 +145,8 @@ fn layer_fallback_and_remap_stay_pinned_until_release() {
     let mut e = Engine::new(&Config {
         remaps_enabled: true,
         layer_key: VK_SPACE,
-        standard: [(VK_A, VK_D), (VK_D, VK_F)].into(),
-        hypershift: [(VK_A, VK_H), (VK_B, 0)].into(),
+        standard: [(VK_A, Assignment::Key(VK_D)), (VK_D, Assignment::Key(VK_F))].into(),
+        hypershift: [(VK_A, Assignment::Key(VK_H)), (VK_B, Assignment::Key(0))].into(),
         ..Default::default()
     });
     run(
@@ -112,7 +199,7 @@ fn snap_pairs_are_independent_and_repeats_do_not_steal_priority() {
 fn overlapping_remaps_restore_newest_remaining_owner() {
     let mut e = Engine::new(&Config {
         remaps_enabled: true,
-        standard: [(VK_X, VK_A), (VK_Y, VK_A)].into(),
+        standard: [(VK_X, Assignment::Key(VK_A)), (VK_Y, Assignment::Key(VK_A))].into(),
         snap_enabled: true,
         ..Default::default()
     });
@@ -136,7 +223,7 @@ fn snap_sequences_match_last_held_key_and_have_balanced_releases() {
     // orders, and a remap that shares a destination with a physical key.
     let mut e = Engine::new(&Config {
         remaps_enabled: true,
-        standard: [(VK_X, VK_A)].into(),
+        standard: [(VK_X, Assignment::Key(VK_A))].into(),
         snap_enabled: true,
         ..Default::default()
     });
@@ -158,7 +245,7 @@ fn snap_sequences_match_last_held_key_and_have_balanced_releases() {
             Pass => (key, 0),
             Action::Send { up, down } => (up as u16, down as u16),
             Block => (0, 0),
-            Stop => unreachable!(),
+            Stop | Action::Wheel(_) | Action::Command { .. } => unreachable!(),
         };
         if up != 0 {
             assert_eq!(output.take(), Some(up));
@@ -181,7 +268,7 @@ fn snap_sequences_match_last_held_key_and_have_balanced_releases() {
 fn track_deferred_native_releases_and_partial_sendinput_cleanup() {
     let mut e = Engine::new(&Config {
         remaps_enabled: true,
-        standard: [(VK_X, VK_RSHIFT)].into(),
+        standard: [(VK_X, Assignment::Key(VK_RSHIFT))].into(),
         snap_enabled: true,
         ..Default::default()
     });
@@ -211,7 +298,11 @@ fn track_deferred_native_releases_and_partial_sendinput_cleanup() {
 fn gaming_decision_holds_through_changes_and_also_checks_remapped_outputs() {
     let mut e = Engine::new(&Config {
         remaps_enabled: true,
-        standard: [(VK_X, VK_RMENU), (VK_Z, VK_LWIN)].into(),
+        standard: [
+            (VK_X, Assignment::Key(VK_RMENU)),
+            (VK_Z, Assignment::Key(VK_LWIN)),
+        ]
+        .into(),
         gaming: GamingMode::GameOnly,
         block_alt_tab: true,
         block_alt_f4: false,
@@ -242,7 +333,12 @@ fn gaming_decision_holds_through_changes_and_also_checks_remapped_outputs() {
 fn physical_escape_hatch_wins_over_all_rules() {
     let mut e = Engine::new(&Config {
         remaps_enabled: true,
-        standard: [(VK_RCONTROL, 0), (VK_LSHIFT, VK_Z), (VK_ESCAPE, 0)].into(),
+        standard: [
+            (VK_RCONTROL, Assignment::Key(0)),
+            (VK_LSHIFT, Assignment::Key(VK_Z)),
+            (VK_ESCAPE, Assignment::Key(0)),
+        ]
+        .into(),
         ..Default::default()
     });
     run(

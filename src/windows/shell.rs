@@ -31,7 +31,7 @@ use windows_sys::Win32::{
 
 const SUBCLASS_ID: usize = 0;
 const BORDER: f32 = 10.0;
-pub const NAV_WIDTH: f32 = 352.;
+pub const NAV_WIDTH: f32 = 448.;
 const CORNER: f32 = 18.0;
 
 #[derive(Clone, Copy)]
@@ -497,13 +497,13 @@ mod tests {
             &[
                 ((70, 37), HTCAPTION),
                 ((250, 37), HTCAPTION),
-                ((280, 37), HTCAPTION),
-                ((324, 37), HTCLIENT),
+                ((275, 37), HTCAPTION),
+                ((276, 37), HTCLIENT),
                 ((377, 37), HTCLIENT),
                 ((497, 37), HTCLIENT),
                 ((617, 37), HTCLIENT),
-                ((675, 37), HTCLIENT),
-                ((676, 37), HTCAPTION),
+                ((723, 37), HTCLIENT),
+                ((724, 37), HTCAPTION),
                 ((800, 37), HTCAPTION),
                 ((822, 37), HTCLIENT),
                 ((880, 37), HTCLIENT),

@@ -26,7 +26,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetWindowTextW, GetWindowThreadProcessId,
 };
 
-const EXIT_APPS: &str = "Right-click the Razer icon in the Windows system tray and choose Exit All Apps before changing device settings.";
+const EXIT_APPS: &str = "Razer apps can override Emerald’s device settings. Right-click the Razer icon in the Windows system tray and choose Exit All Apps.";
 
 const BACKGROUND_COMPONENTS: &[&str] = &[
     "razer_elevation_service.exe",
@@ -44,6 +44,58 @@ const BACKGROUND_COMPONENTS: &[&str] = &[
     "RzSmartlightingDeviceManager.exe",
     "RzWDLDeviceManager.exe",
 ];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Synapse3And4,
+    Synapse3,
+    Synapse4,
+    AppEngine,
+    Synapse3Service,
+    BackgroundComponents,
+    Clear,
+    Unavailable,
+}
+
+impl Status {
+    pub fn conflict(self) -> bool {
+        matches!(
+            self,
+            Self::Synapse3And4 | Self::Synapse3 | Self::Synapse4 | Self::AppEngine
+        )
+    }
+
+    pub fn heading(self) -> &'static str {
+        match self {
+            Self::Synapse3And4 => "Synapse 3 and 4 detected",
+            Self::Synapse3 => "Synapse 3 detected",
+            Self::Synapse4 => "Synapse 4 detected",
+            Self::AppEngine => "Razer AppEngine detected",
+            Self::Synapse3Service => "Synapse 3 service detected",
+            Self::BackgroundComponents => "Razer background components detected",
+            Self::Clear => "Synapse not detected",
+            Self::Unavailable => "Synapse status unavailable",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::Synapse3And4 | Self::Synapse3 | Self::Synapse4 | Self::AppEngine => EXIT_APPS,
+            Self::Synapse3Service => {
+                "The background service can remain after Synapse exits. If Synapse is in the system tray, use its Exit All Apps option."
+            }
+            Self::BackgroundComponents => {
+                "Device and Chroma services can remain after you exit Synapse."
+            }
+            Self::Clear => {
+                "If you open Synapse, use Exit All Apps from its icon in the Windows system tray before changing device settings here."
+            }
+            Self::Unavailable => {
+                "Check the Windows system tray. If Synapse is open, right-click its icon and choose Exit All Apps."
+            }
+        }
+    }
+}
 
 #[derive(Default)]
 struct RazerProcesses {
@@ -71,27 +123,15 @@ impl RazerProcesses {
         }
     }
 
-    fn status(&self, synapse4: bool) -> (&'static str, &'static str) {
+    fn status(&self, synapse4: bool) -> Status {
         match (self.synapse3, synapse4) {
-            (true, true) => ("Synapse 3 and 4 detected", EXIT_APPS),
-            (true, false) => ("Synapse 3 detected", EXIT_APPS),
-            (false, true) => ("Synapse 4 detected", EXIT_APPS),
-            (false, false) if !self.app_engines.is_empty() => (
-                "Razer AppEngine detected",
-                "Synapse and Chroma share AppEngine. If either app is open, right-click its system tray icon and choose Exit All Apps.",
-            ),
-            (false, false) if self.synapse3_service => (
-                "Synapse 3 service detected",
-                "The background service can remain after Synapse exits. If Synapse is in the system tray, use its Exit All Apps option.",
-            ),
-            (false, false) if self.background => (
-                "Razer background components detected",
-                "No Synapse app was detected. Device and Chroma services can remain after you exit Synapse.",
-            ),
-            (false, false) => (
-                "Synapse not detected",
-                "If Synapse is open, use Exit All Apps from its icon in the Windows system tray.",
-            ),
+            (true, true) => Status::Synapse3And4,
+            (true, false) => Status::Synapse3,
+            (false, true) => Status::Synapse4,
+            (false, false) if !self.app_engines.is_empty() => Status::AppEngine,
+            (false, false) if self.synapse3_service => Status::Synapse3Service,
+            (false, false) if self.background => Status::BackgroundComponents,
+            (false, false) => Status::Clear,
         }
     }
 }
@@ -187,12 +227,9 @@ fn has_synapse4_window(app_engines: &[u32]) -> bool {
     search.found
 }
 
-pub fn status() -> (&'static str, &'static str) {
+pub fn status() -> Status {
     let Some(processes) = process_snapshot() else {
-        return (
-            "Synapse status unavailable",
-            "Check the Windows system tray. If Synapse is open, right-click its icon and choose Exit All Apps.",
-        );
+        return Status::Unavailable;
     };
     processes.status(has_synapse4_window(&processes.app_engines))
 }
@@ -210,35 +247,35 @@ mod tests {
         let mut processes = RazerProcesses::default();
         processes.record(23, &wide("RzDeviceManager.exe"));
         processes.record(24, &wide("RzSDKService.exe"));
-        assert_eq!(
-            processes.status(false).0,
-            "Razer background components detected"
-        );
+        assert_eq!(processes.status(false), Status::BackgroundComponents);
+        assert!(!processes.status(false).conflict());
         processes.record(25, &wide("Razer Synapse Service Process.exe"));
-        assert_eq!(processes.status(false).0, "Synapse 3 service detected");
+        assert_eq!(processes.status(false), Status::Synapse3Service);
+        assert!(!processes.status(false).conflict());
     }
 
     #[test]
     fn appengine_is_shared_until_a_synapse_window_is_found() {
         let mut processes = RazerProcesses::default();
         processes.record(42, &wide("RAZERAppEngine.exe"));
-        assert_eq!(processes.status(false).0, "Razer AppEngine detected");
+        assert_eq!(processes.status(false), Status::AppEngine);
+        assert!(processes.status(false).conflict());
         assert!(synapse4_window_title(&wide("RAZER Synapse 4")));
         assert!(!synapse4_window_title(&wide("Razer Chroma")));
         assert!(!synapse4_window_title(&wide(
             "Razer Synapse 4 Support - Brave"
         )));
-        assert_eq!(processes.status(true).0, "Synapse 4 detected");
+        assert_eq!(processes.status(true), Status::Synapse4);
+        assert!(processes.status(true).conflict());
     }
 
     #[test]
     fn confirms_the_dedicated_synapse3_app() {
         let mut processes = RazerProcesses::default();
         processes.record(42, &wide("Razer Synapse 3.exe"));
-        assert_eq!(processes.status(false), ("Synapse 3 detected", EXIT_APPS));
-        assert_eq!(
-            processes.status(true),
-            ("Synapse 3 and 4 detected", EXIT_APPS)
-        );
+        assert_eq!(processes.status(false), Status::Synapse3);
+        assert!(processes.status(false).conflict());
+        assert_eq!(processes.status(true), Status::Synapse3And4);
+        assert!(processes.status(true).conflict());
     }
 }

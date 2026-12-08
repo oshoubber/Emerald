@@ -82,7 +82,7 @@ float auroraGlow(float t, vec2 uv) {
 void main() {
   if (uTime < 0.) { fragColor = vec4(0.,0.,0.,1.); return; }
   vec2 uv = gl_FragCoord.xy / uResolution.xy;
-  float flow = uTime * 0.3;
+  float flow = uTime * 0.42;
   float hue = flow * 2.1;
   float glow = auroraGlow(0.4 * flow, gl_FragCoord.xy / uResolution.y);
   // Keep a full palette in view as the hue travels across the soft band.

@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub enum Effect {
@@ -40,6 +41,50 @@ impl Effect {
                 | Self::Ripple
                 | Self::Radiate
         )
+    }
+}
+
+/// One Studio assignment. LED indices are in the device's physical report order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Brush {
+    pub effect: Effect,
+    pub color: [u8; 3],
+    pub gradient: Option<[[u8; 3]; 3]>,
+    pub speed: u8,
+    pub angle: u16,
+    pub width: u8,
+    pub intensity: u8,
+}
+impl Default for Brush {
+    fn default() -> Self {
+        Self {
+            effect: Effect::Static,
+            color: [36, 245, 175],
+            gradient: None,
+            speed: 50,
+            angle: 0,
+            width: 50,
+            intensity: 100,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Scene {
+    pub name: String,
+    pub leds: Vec<Brush>,
+}
+impl Scene {
+    pub fn valid(&self, d: &Device) -> bool {
+        !self.leds.is_empty()
+            && self.leds.len() == d.led_count()
+            && self.leds.iter().all(|b| {
+                (20..=100).contains(&b.speed)
+                    && (10..=100).contains(&b.width)
+                    && b.angle <= 360
+                    && b.intensity <= 100
+            })
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -90,8 +135,26 @@ pub enum ScrollMode {
     Tactile,
     FreeSpin,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TrackingDistance {
+    Low,
+    Medium,
+    High,
+}
+
+impl TrackingDistance {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Low => "Low",
+            Self::Medium => "Medium",
+            Self::High => "High",
+        }
+    }
+}
+
 #[derive(Default, Clone, Debug, PartialEq)]
 pub struct Reading {
+    pub tracking_distance: Option<TrackingDistance>,
     pub low_power_threshold: Option<u8>,
     pub scroll_mode: Option<ScrollMode>,
     pub smart_reel: Option<bool>,
@@ -101,8 +164,10 @@ pub struct Reading {
     pub mic: crate::hardware::seiren::MicState,
     pub audio: crate::hardware::audio::SeirenAudioState,
     pub light: Option<(Effect, [u8; 3])>,
+    pub studio: Option<Arc<Scene>>,
     pub wave_delay: Option<u8>,
     /// Emerald's active frame clock. Never inferred from firmware delay.
+    pub effect_speed: Option<u8>,
     pub timed_wave: Option<u8>,
     pub wave_fixed: bool,
     pub brightness: Option<u8>, // Raw 0..255
@@ -116,6 +181,7 @@ pub struct Reading {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Change {
     LowPowerThreshold(u8),
+    TrackingDistance(TrackingDistance),
     ScrollMode(ScrollMode),
     SmartReel(bool),
     ScrollAcceleration(bool),
@@ -124,12 +190,14 @@ pub enum Change {
     Mic(crate::hardware::seiren::MicSetting),
     Audio(crate::hardware::audio::SeirenAudioSetting),
     Keys(Vec<[u8; 3]>),
+    Studio(Arc<Scene>),
     Brightness(u8),
     Light(Effect, [u8; 3]),
     /// Relative to the legacy Wave timing. Keep Light(Wave, ...) readable in old profiles.
     RainbowWave(u8),
     /// Two seconds per cycle at 50%, streamed only while Emerald runs.
     TimedWave(u8),
+    PacedEffect(Effect, [u8; 3], u8),
     Dpi(u16, u16),
     Rate(u16),
     Idle(u16),
@@ -138,7 +206,7 @@ pub enum Change {
 impl Change {
     pub fn streamed(&self, d: &Device) -> bool {
         match self {
-            Self::TimedWave(_) => true,
+            Self::TimedWave(_) | Self::PacedEffect(..) | Self::Studio(_) => true,
             Self::Light(Effect::Reactive, _) if d.blackwidow() => false,
             Self::Light(e, _) => Effect::EXTRA.contains(e),
             _ => false,

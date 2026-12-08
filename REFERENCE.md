@@ -30,6 +30,14 @@ Performance includes the Low Power Mode battery threshold (5–100% in 5% steps)
 
 HyperSpeed pairing opens instructions and can launch the installed Synapse 4 app. [Razer’s pairing utility](https://mysupport.razer.com/app/answers/detail/a_id/6188) handles receiver and dock pairing. Button actions specific to Synapse software and its macros are outside the onboard assignment editor.
 
+## Automatic lighting shutoff
+
+Under Devices → Lighting → Switch off lighting, choose whether this device should go dark when Windows turns the display off, after 1–60 minutes of inactivity, or both. Save the rule for each device separately. Inactivity means time since the last input in your Windows session. With both conditions enabled, the lights stay off until neither applies. Emerald needs to be running, including in the tray.
+
+Emerald preserves the stream or temporarily changes the device's lighting. Some devices cannot report their original brightness or effect. If Emerald cannot safely restore the lights, it reports the problem. For Firefly V2, apply a brightness level in Emerald before enabling the rule if necessary.
+
+When Windows ends the session for shutdown or restart, Emerald attempts to switch off the Mouse Dock Pro's own light without changing the saved profile. This requires Emerald to be running and the dock to respond before Windows stops USB communication. The dock may relight if its firmware resets while USB power remains available.
+
 ## Saving a profile
 
 Open Profiles and choose Save profile before or after applying settings. Emerald lists the most recent settings applied this session and any pending edits for the devices shown in the app. A pending edit replaces the applied value for that field. Uncheck any settings you want to leave out. Saving stores the selected assignments locally and sends no device commands. Saved profiles survive a restart. The unsaved session list clears on exit.
@@ -52,9 +60,13 @@ These are Emerald implementations with their own animation timings. Apart from k
 
 ## BlackWidow Elite
 
-Customize offers key-to-key remaps or disabling keys on two layers, Gaming Mode and Snap Tap. Select a key on the US ANSI diagram or find it by name. Assign a hold key for Hypershift (initially Caps Lock). While the second layer has assignments, that key becomes a layer switch. Fn, Pause and Num Lock are unavailable as software triggers. Changes are saved locally. To run the rules, turn on Enable software controls and choose Apply changes. Software controls start disabled each session. Ctrl + Shift + Esc stops them.
+In Customize, select a key on the US ANSI diagram or find it by name. Choose a keyboard key, mouse button or scroll direction, saved macro, saved profile or keyboard lighting effect. You can also disable the key. Choose a hold key for Hypershift (initially Caps Lock) to access a second layer. Fn, Pause and Num Lock are unavailable as software triggers.
+
+Assignments and Snap Tap pairs are saved locally. Software controls start disabled each session. Turn on **Enable software controls** and choose **Apply changes**. For a saved Snap Tap pair, you can also choose **Enable for this session** beside the inactive status, then **Apply changes**. This enables all configured keyboard rules. Ctrl + Shift + Esc stops them.
 
 These are Windows software rules. They affect every keyboard while the Elite is connected and Emerald is running, including in the tray. Disconnect detection can take two seconds. Raw input games and elevated apps can bypass these controls. The mouse and keyboard use independent Hypershift layers. The game-only option applies to Gaming Mode. Choose a game's executable to include windowed games and exclude other full-screen apps. An empty game list uses Windows full-screen detection. Snap Tap gives the most recently pressed key in a pair priority and resumes the other if still held. Check your game’s rules before using it.
+
+A macro, profile or lighting assignment runs once when you release the key. A macro assigned to a key can be saved without a global shortcut. Choose unique names for macros and profiles. If you rename or delete one, update the key assignment. A lighting assignment targets the keyboard. Use a saved profile to switch effects across devices.
 
 ## Seiren V3 Chroma
 
@@ -87,7 +99,7 @@ On December 4, the prior tray session measured 141.8 MiB resident, 106.1 MiB pri
 
 With six Rainbow Wave streams on the 16-thread test PC, the continuous redraw test on the open, unfocused app measured 1.60% CPU and 240 UI draws per second. The previous timing policy in the same build measured 3.43% and 222.4 draws per second. The 99th percentile draw interval improved from 5.88 ms to 4.73 ms. Tray CPU averaged 0.02% with zero UI draws. These are short samples from this PC.
 
-Focused idle Aurora targets 60 draws per second. Sparkles alone target 30. Idle deadlines compensate for the predicted frame duration that egui subtracts. During rapid repaints the Windows event loop uses a high-resolution timer and the current monitor's refresh interval. Frame start deadlines absorb small timer overshoots. After a stall or an idle interval the schedule restarts. OpenGL swap waiting is disabled for the composited desktop window. Aurora reuses its backdrop between updates while controls can animate at the full draw rate.
+Focused idle Aurora targets 60 draws per second. Sparkles alone and visible unfocused Aurora target 30. Neither animates in the tray or when minimized. Idle deadlines compensate for the predicted frame duration that egui subtracts. During rapid repaints the Windows event loop uses a high-resolution timer and the current monitor's refresh interval. Frame start deadlines absorb small timer overshoots. After a stall or an idle interval the schedule restarts. OpenGL swap waiting is disabled for the composited desktop window. Aurora reuses its backdrop between updates while controls can animate at the full draw rate.
 
 For a continuous repaint comparison, launch with `EMERALD_MOTION_TEST=2` and immediately run `.\qa\measure-cpu.ps1 -PacingTest`. The first 16 seconds use the old post-paint wait and OpenGL VSync. The remaining test uses the normal event timer. Both phases use the same scene and renderer. The script reports process CPU and UI draws per second and returns the app to the tray. The optional timing summary in `%TEMP%\Emerald-timing-<PID>.txt` counts UI intervals exceeding 6.25 ms, or 1.5 refresh intervals at 240 Hz. Displayed frame times and input latency are outside this test.
 
