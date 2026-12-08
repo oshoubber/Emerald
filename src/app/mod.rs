@@ -235,8 +235,6 @@ pub struct App {
     read_only: bool,
     busy: bool,
     writing: bool,
-    profile_excluded: std::collections::BTreeSet<(usize, usize)>,
-    profile_update: Option<usize>,
     profile_capture: bool,
     setup_edit: Preset,
     applying: std::collections::BTreeSet<String>,
@@ -252,6 +250,7 @@ pub struct App {
     entry: String,
     other: String,
     custom: [u8; 3],
+    profile_apply: Option<(String, String)>,
     group_log: Option<Vec<String>>,
     alert: Option<(String, String)>,
     reduced: bool,
@@ -411,8 +410,6 @@ impl App {
             read_only,
             busy: true,
             writing: false,
-            profile_excluded: Default::default(),
-            profile_update: None,
             profile_capture: profile_capture.is_some(),
             setup_edit: Default::default(),
             applying: Default::default(),
@@ -430,6 +427,7 @@ impl App {
             entry: String::new(),
             other: String::new(),
             custom: INKS[0],
+            profile_apply: None,
             group_log: None,
             alert,
             reduced: false,
@@ -694,11 +692,36 @@ impl App {
                             s.sampled_at = None;
                             s.buttons_read_at = None;
                             s.live = Reading::default();
+                            s.accepted.clear();
                             if s.lighting_paused {
                                 s.lighting_paused = false;
                                 s.result = None;
                             }
                         }
+                    }
+                    if !self.read_only
+                        && devs.iter().any(|d| {
+                            !d.waiting
+                                && self.prefs.default_index(&d.key).is_none_or(|i| {
+                                    d.pid == 0x0c04
+                                        && crate::hardware::wave::supported(d)
+                                        && self.prefs.profiles[i].assignments[&d.key].is_empty()
+                                })
+                        })
+                    {
+                        let mut prefs = self.prefs.clone();
+                        for d in devs.iter().filter(|d| !d.waiting) {
+                            let i = prefs.ensure_default(d);
+                            if d.pid == 0x0c04
+                                && prefs.profiles[i].assignments[&d.key].is_empty()
+                                && let Some(draft) = self.drafts.get(&d.key)
+                            {
+                                prefs.profiles[i]
+                                    .assignments
+                                    .insert(d.key.clone(), draft.initial_profile_options(d));
+                            }
+                        }
+                        self.save(prefs);
                     }
                     self.devices = devs;
                     self.studio_snapshot(ctx);
@@ -722,7 +745,7 @@ impl App {
                     if self.devices.iter().any(|d| d.key == key && d.blackwidow()) {
                         v.keyboard.clone_from(&self.prefs.keyboard);
                     }
-                    let s = self.drafts.entry(key).or_default();
+                    let s = self.drafts.entry(key.clone()).or_default();
                     s.sampled_at = Some(time);
                     if v.buttons.profile.is_some() || !v.buttons.note.is_empty() {
                         s.buttons_read_at = Some(time);
@@ -733,6 +756,18 @@ impl App {
                     s.accepted
                         .retain(|c| service::matches_value(&v, c).is_none());
                     s.live = v;
+                    if !self.read_only
+                        && let Some(i) = self.prefs.default_index(&key)
+                        && self.prefs.profiles[i].assignments[&key].is_empty()
+                        && let Some(d) = self.devices.iter().find(|d| d.key == key && !d.waiting)
+                    {
+                        let options = s.initial_profile_options(d);
+                        if !options.is_empty() {
+                            let mut prefs = self.prefs.clone();
+                            prefs.profiles[i].assignments.insert(key.clone(), options);
+                            self.save(prefs);
+                        }
+                    }
                 }
                 Update::Applied {
                     key,
@@ -843,6 +878,13 @@ impl App {
                             ));
                         }
                     }
+                    if self.profile_apply.as_ref().is_some_and(|(k, _)| k == &key)
+                        && let Some((_, profile)) = self.profile_apply.take()
+                        && warn
+                    {
+                        self.alert =
+                            Some((format!("{profile} · Check device settings"), text.clone()));
+                    }
                     if let Some(log) = &mut self.group_log {
                         let model = self
                             .devices
@@ -858,6 +900,7 @@ impl App {
                     self.scan_err = e;
                 }
                 Update::Done => {
+                    self.profile_apply = None;
                     self.busy = false;
                     self.writing = false;
                     self.applying.clear();

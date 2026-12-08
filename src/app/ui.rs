@@ -194,21 +194,6 @@ pub fn border(p: &Painter, r: Rect, k: f32, color: C) {
 pub fn glass(p: &Painter, r: Rect, k: f32, focus: f32, over: f32, shade: C) {
     let base = mix(mix(shade, c(0x141c19), 0.65), PINE, focus * 0.78);
     p.rect_filled(r, k, mix(base, c(0x38534f), over * 0.3));
-    // Upper and lower surfaces with separate rounded rims.
-    let q = p.with_clip_rect(r.shrink(1.));
-    if over > 0.001 {
-        let mut pt = p.ctx().pointer_hover_pos().unwrap_or(r.center());
-        pt.x = pt.x.clamp(
-            r.left() + k.min(r.width() * 0.5),
-            r.right() - k.min(r.width() * 0.5),
-        );
-        pt.y = pt.y.clamp(
-            r.top() + k.min(r.height() * 0.5),
-            r.bottom() - k.min(r.height() * 0.5),
-        );
-        let q = q.with_clip_rect(r.shrink2(vec2(k * 0.33, k * 0.34)));
-        glow(&q, pt, 94., 65., ACC.gamma_multiply(0.09 * over));
-    }
     border(
         p,
         r,

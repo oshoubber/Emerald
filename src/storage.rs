@@ -14,6 +14,10 @@ pub struct Preset {
 }
 
 impl Preset {
+    pub fn is_default(&self) -> bool {
+        self.device().is_some() && self.name.eq_ignore_ascii_case("Default")
+    }
+
     pub fn device(&self) -> Option<&str> {
         if self.links.is_empty() && self.assignments.len() == 1 {
             self.assignments.keys().next().map(String::as_str)
@@ -34,7 +38,9 @@ impl Preset {
             .map(|(key, changes)| (key.as_str(), Some(changes.as_slice())))
             .collect();
         for (key, name) in &self.links {
-            let mut matches = profiles.iter().filter(|p| &p.name == name);
+            let mut matches = profiles
+                .iter()
+                .filter(|p| &p.name == name && p.device() == Some(key));
             let target = matches.next().filter(|p| {
                 p.device() == Some(key)
                     && matches.next().is_none()
@@ -115,6 +121,26 @@ pub struct Prefs {
     pub continuous: bool,
     pub profiles: Vec<Preset>,
     pub macros: Vec<MacroDefinition>,
+}
+impl Prefs {
+    pub fn default_index(&self, key: &str) -> Option<usize> {
+        self.profiles
+            .iter()
+            .position(|p| p.device() == Some(key) && p.is_default())
+    }
+
+    pub fn ensure_default(&mut self, d: &crate::model::Device) -> usize {
+        if let Some(i) = self.default_index(&d.key) {
+            return i;
+        }
+        self.profiles.push(Preset {
+            name: "Default".into(),
+            assignments: [(d.key.clone(), vec![])].into(),
+            device_names: [(d.key.clone(), d.name.clone())].into(),
+            ..Default::default()
+        });
+        self.profiles.len() - 1
+    }
 }
 impl Default for Prefs {
     fn default() -> Self {

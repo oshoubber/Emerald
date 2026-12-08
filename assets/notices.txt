@@ -1,6 +1,6 @@
 Emerald third-party notices
 Cargo target x86_64-pc-windows-msvc
-Cargo.lock SHA-256 EF295D0AB875A4B1C4FD849655BBC534CCF3B3A2227C1295FFE41BCD396F2B75
+Cargo.lock SHA-256 92496153C13427C74CD9413D7F9C3BEB07F6D8F40D02F31BC46DC2F42E3C9CBF
 
 The Cargo inventory includes normal and build dependencies for this target.
 License expressions are from package metadata. Notices that differ only in spacing are shared.

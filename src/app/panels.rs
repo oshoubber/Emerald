@@ -118,7 +118,7 @@ impl App {
                 Overlay::Scenes => "Lighting scenes",
                 Overlay::SceneReview => "Apply lighting scene",
                 Overlay::Profile(tasks) if tasks.len() > 1 => "Save session",
-                Overlay::Profile(_) => "Save to device profile",
+                Overlay::Profile(_) => "New device profile",
                 Overlay::Setup(None) => "New setup",
                 Overlay::Setup(Some(_)) => "Edit setup",
                 Overlay::Apply(a) => &a.name,
@@ -861,7 +861,8 @@ impl App {
                 let mut draft = self.drafts.remove(&d.key).unwrap_or_default();
                 draft.edit(Change::Dpi(a, b));
                 if save {
-                    self.open_device_profile(d, &draft, Some(Tab::Mouse), u.ctx());
+                    self.closing = true;
+                    self.save_default(d, &draft, u.ctx());
                 } else {
                     self.closing = true;
                 }

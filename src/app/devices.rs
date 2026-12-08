@@ -210,20 +210,30 @@ impl App {
         if !tabs.is_empty() {
             let height = (36. * layout.scale).max(30.);
             let save = at(
-                layout.inspector.right() - 144.,
+                layout.inspector.right() - 80.,
                 layout.inspector.top() - height - 10.,
-                144.,
+                80.,
                 height,
             );
-            self.profile_saved_notice(&detail, &d.key, save, layout.inspector.left());
+            let new = at(save.left() - 122., save.top(), 114., height);
+            self.profile_saved_notice(&detail, &d.key, new, layout.inspector.left());
             if action(
                 &detail,
-                save,
-                "Save to profile",
+                new,
+                "Save as new",
                 false,
                 !self.read_only && !self.writing,
             ) {
-                self.open_device_profile(&d, &draft, Some(self.tab), detail.ctx());
+                self.open_device_profile(&d, &draft, detail.ctx());
+            }
+            if action(
+                &detail,
+                save,
+                "Save",
+                false,
+                !self.read_only && !self.writing,
+            ) {
+                self.save_default(&d, &draft, detail.ctx());
             }
         }
         self.device_footer(&detail, &layout, &d, &mut draft, popup_open);

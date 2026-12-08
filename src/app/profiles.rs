@@ -11,9 +11,26 @@ fn setup_header(index: Option<usize>) -> f32 {
 }
 
 impl Draft {
+    fn matches_profile(&self, op: &Change) -> bool {
+        service::matches_value(&self.live, op).unwrap_or_else(|| self.accepted.contains(op))
+    }
+
+    pub(in crate::app) fn initial_profile_options(&self, device: &Device) -> Vec<Change> {
+        let options = self.profile_options(device);
+        if options.is_empty() && device.pid == 0x0c04 && crate::hardware::wave::supported(device) {
+            vec![Change::TimedWave(
+                self.previous_wave
+                    .unwrap_or(WAVE_DEFAULT)
+                    .clamp(WAVE_MIN, 100),
+            )]
+        } else {
+            options
+        }
+    }
+
     // Capture only readings the device actually returned. Pending edits win,
     // while session history fills in write-only settings such as key maps.
-    fn profile_options(&self, d: &Device) -> Vec<Change> {
+    pub(in crate::app) fn profile_options(&self, d: &Device) -> Vec<Change> {
         use crate::hardware::{audio::SeirenAudioSetting as Audio, seiren::MicSetting as Mic};
         let v = &self.live;
         let mut options = self.applied.clone();
@@ -153,7 +170,7 @@ impl App {
         } else {
             self.page = Page::Devices;
             draft.edit(Change::Dpi(1200, 1200));
-            self.open_device_profile(&mouse, &draft, Some(Tab::Mouse), ctx);
+            self.open_device_profile(&mouse, &draft, ctx);
             self.entry = "Fast tracking".into();
         }
         self.drafts.insert(mouse.key, draft);
@@ -194,8 +211,6 @@ impl App {
             > 1;
         if has_sessions && action(u, primary, "Save session", false, can_save) {
             self.entry.clear();
-            self.profile_update = None;
-            self.profile_excluded.clear();
             self.open_library_input(Overlay::Profile(self.profile_tasks().into()), u.ctx());
         }
 
@@ -218,6 +233,7 @@ impl App {
         }
         let mut selected = None;
         let mut save_key = None;
+        let mut new_profile = false;
         if keys.is_empty() {
             empty_state(
                 &p,
@@ -235,7 +251,8 @@ impl App {
                     let available = device.is_some_and(|d| !d.waiting);
                     let (_, row) = u.allocate_space(vec2(u.available_width(), 46.));
                     let p = u.painter();
-                    let save = at(row.right() - 116., row.center().y - 16., 112., 32.);
+                    let save = at(row.right() - 62., row.center().y - 16., 60., 32.);
+                    let new = at(save.left() - 104., save.top(), 98., 32.);
                     p.circle_filled(
                         pos2(row.left() + 10., row.center().y),
                         3.5,
@@ -245,12 +262,16 @@ impl App {
                         p,
                         row.left() + 23.,
                         row.center().y,
-                        &shortened(p, &self.device_label(key), row.width() - 147., bold(15.)),
+                        &shortened(p, &self.device_label(key), row.width() - 201., bold(15.)),
                         15.,
                         WHITE,
                     );
                     if available {
-                        if action(u, save, "Save profile", false, can_save) {
+                        if action(u, new, "Save as new", false, can_save) {
+                            new_profile = true;
+                            save_key = Some(key.to_owned());
+                        }
+                        if action(u, save, "Save", true, can_save) {
                             save_key = Some(key.to_owned());
                         }
                     } else {
@@ -338,12 +359,28 @@ impl App {
             save_key.and_then(|key| self.devices.iter().find(|d| d.key == key).cloned())
         {
             let draft = self.drafts.remove(&d.key).unwrap_or_default();
-            self.open_device_profile(&d, &draft, None, u.ctx());
+            if new_profile {
+                self.open_device_profile(&d, &draft, u.ctx());
+            } else {
+                self.save_default(&d, &draft, u.ctx());
+            }
             self.drafts.insert(d.key.clone(), draft);
         }
         match selected {
             Some(RowAction::Open(index)) => {
-                self.open(Overlay::Apply(self.prefs.profiles[index].clone()), u.ctx())
+                let profile = &self.prefs.profiles[index];
+                if let Some(key) = profile.device() {
+                    let plan = self.plan_profile(profile);
+                    if !self.busy && !plan.tasks.is_empty() {
+                        self.profile_apply = Some((key.to_owned(), profile.name.clone()));
+                        self.send(Job::Write(plan.tasks));
+                        if !self.writing {
+                            self.profile_apply = None;
+                        }
+                    }
+                } else {
+                    self.open(Overlay::Apply(profile.clone()), u.ctx());
+                }
             }
             Some(RowAction::Delete(index)) => self.open(Overlay::DeleteProfile(index), u.ctx()),
             None => {}
@@ -361,6 +398,46 @@ impl App {
             let profile = &self.prefs.profiles[index];
             let (_, row) = u.allocate_space(vec2(u.available_width(), 61.));
             let setup = profile.device().is_none();
+            let target = profile
+                .device()
+                .and_then(|key| self.devices.iter().find(|d| d.key == key && !d.waiting));
+            let mut ready = false;
+            let mut current = true;
+            if let Some(d) = target {
+                for saved in &profile.assignments[&d.key] {
+                    let Some(op) = compatible_setting(d, saved) else {
+                        continue;
+                    };
+                    ready = true;
+                    current &= self
+                        .drafts
+                        .get(&d.key)
+                        .is_some_and(|draft| draft.matches_profile(&op));
+                    if !current {
+                        break;
+                    }
+                }
+            }
+            let pending = self.profile_apply.as_ref().is_some_and(|(key, name)| {
+                Some(key.as_str()) == profile.device() && name == &profile.name
+            });
+            let action_label = if setup {
+                "Open"
+            } else if pending {
+                "Applying…"
+            } else if target.is_none() {
+                "Offline"
+            } else if !ready {
+                if profile.assignments.values().all(Vec::is_empty) {
+                    "Empty"
+                } else {
+                    "Unavailable"
+                }
+            } else if current {
+                "Current"
+            } else {
+                "Apply"
+            };
             if let Some(open) = library_row(
                 u,
                 row,
@@ -368,9 +445,9 @@ impl App {
                 &profile.name,
                 detail,
                 None,
-                "Review",
-                true,
-                !self.read_only,
+                action_label,
+                setup || (ready && !current && !self.busy && !pending),
+                !self.read_only && !profile.is_default(),
                 if setup {
                     "Delete setup"
                 } else {
@@ -386,51 +463,26 @@ impl App {
         });
     }
 
-    pub(in crate::app) fn open_device_profile(
-        &mut self,
-        d: &Device,
-        draft: &Draft,
-        tab: Option<Tab>,
-        ctx: &Context,
-    ) {
-        let mut options = draft.profile_options(d);
+    pub(in crate::app) fn open_device_profile(&mut self, d: &Device, draft: &Draft, ctx: &Context) {
+        let options = draft.profile_options(d);
         if options.is_empty() {
             self.open(Overlay::Messages(
                 "No settings to save yet".into(),
-                format!("Choose a setting for {} on the Devices page, then select Save to profile. You can save before applying it.", name(d))
+                format!("Choose a setting for {} on the Devices page, then select Save. You can save before applying it.", name(d))
             ), ctx);
             return;
         }
-        options.sort_by_key(|op| {
-            (
-                !tab.is_none_or(|t| t.contains(op)),
-                !draft.staged.contains(op),
-                !matches!(op, Change::Dpi(..)),
-            )
-        });
-        let pending = options
-            .iter()
-            .any(|op| tab.is_none_or(|t| t.contains(op)) && draft.staged.contains(op));
-        self.profile_excluded = options
-            .iter()
-            .enumerate()
-            .filter(|(_, op)| {
-                !tab.is_none_or(|t| t.contains(op)) || (pending && !draft.staged.contains(op))
-            })
-            .map(|(j, _)| (0, j))
-            .collect();
         self.entry.clear();
-        self.profile_update = None;
         self.open_library_input(Overlay::Profile(vec![(d.clone(), options)].into()), ctx);
     }
 
     pub(in crate::app) fn profile_body_height(&self, overlay: &Overlay) -> Option<f32> {
         match overlay {
-            Overlay::Profile(tasks) => {
-                let headings = if tasks.len() == 1 { 0 } else { tasks.len() };
-                let rows = tasks.iter().map(|(_, ops)| ops.len()).sum::<usize>() + headings;
-                Some(209. + option_height(rows))
-            }
+            Overlay::Profile(_) => Some(if self.modal_error.is_empty() {
+                126.
+            } else {
+                168.
+            }),
             Overlay::Setup(index) => {
                 let rows = self
                     .setup_choices()
@@ -480,130 +532,53 @@ impl App {
             WHITE,
         );
         let key = &tasks[0].0.key;
-        let mut name_width = r.width();
-        if single {
-            let existing: Vec<_> = self
-                .prefs
-                .profiles
-                .iter()
-                .enumerate()
-                .filter(|(_, p)| p.device() == Some(key.as_str()))
-                .collect();
-            if !existing.is_empty() {
-                let width = if self.profile_update.is_some() {
-                    r.width()
-                } else {
-                    138.
-                };
-                let mut child =
-                    u.new_child(UiBuilder::new().max_rect(at(x, top + 22., width, 40.)));
-                child.spacing_mut().interact_size.y = 40.;
-                let before = self.profile_update;
-                ComboBox::from_id_salt("destination profile")
-                    .width(width)
-                    .selected_text(before.map_or_else(
-                        || "New profile".to_string(),
-                        |i| shortened(&p, &self.prefs.profiles[i].name, width - 48., bold(15.)),
-                    ))
-                    .show_ui(&mut child, |u| {
-                        u.selectable_value(&mut self.profile_update, None, "New profile");
-                        for (i, preset) in existing {
-                            u.selectable_value(
-                                &mut self.profile_update,
-                                Some(i),
-                                shortened(&p, &preset.name, 360., bold(14.)),
-                            )
-                            .on_hover_text(&preset.name);
-                        }
-                    });
-                if self.profile_update != before {
-                    self.modal_error.clear();
-                    u.ctx().request_repaint();
-                    return;
-                }
-                name_width -= width + 10.;
-            }
-        }
-        if self.profile_update.is_none() {
-            let input = field(
-                u,
-                at(r.right() - name_width, top + 22., name_width, 40.),
-                "profile name",
-                &mut self.entry,
-                if single {
-                    "Device profile name"
-                } else {
-                    "e.g. Evening lights"
-                },
-                80,
-            );
-            focus_new_field(&input);
-            if input.changed() {
-                self.modal_error.clear();
-            }
-        }
-        let total: usize = tasks.iter().map(|(_, ops)| ops.len()).sum();
-        title(&p, x, top + 84., "Settings to include", 14., WHITE);
-        scroll(
+        let input = field(
             u,
-            at(x, top + 103., r.width(), r.height() - 209.),
-            "profile settings",
-            |u| {
-                for (i, (d, changes)) in tasks.iter().enumerate() {
-                    u.push_id(i, |u| {
-                        if !single {
-                            u.label(RichText::new(name(d)).font(bold(14.)).color(WHITE));
-                        }
-                        for (j, op) in changes.iter().enumerate() {
-                            let mut checked = !self.profile_excluded.contains(&(i, j));
-                            if u.checkbox(&mut checked, change_text(op)).changed() {
-                                if checked {
-                                    self.profile_excluded.remove(&(i, j));
-                                } else {
-                                    self.profile_excluded.insert((i, j));
-                                }
-                            }
-                        }
-                    });
-                }
+            at(x, top + 24., r.width(), 40.),
+            "profile name",
+            &mut self.entry,
+            if single {
+                "Profile name"
+            } else {
+                "Session name"
             },
+            80,
         );
-        let count = total - self.profile_excluded.len();
-        right(
-            &p,
-            r.right(),
-            top + 84.,
-            &format!("{count} of {total} selected"),
-            13.,
-            MUTED,
-        );
-        let help = if self.profile_update.is_some() {
-            "Only selected settings change in this profile and its linked setups. Nothing is applied to the device."
-        } else if single {
-            "Save the selected settings locally, including any pending edits. Nothing is applied to the device."
-        } else {
-            "Save edits from this session as a snapshot. Nothing is applied to your devices."
-        };
-        self.profile_help(u, r, help);
-        let save_label = if self.profile_update.is_some() {
+        focus_new_field(&input);
+        if input.changed() {
+            self.modal_error.clear();
+        }
+        if !self.modal_error.is_empty() {
+            self.profile_help(u, r, "");
+        }
+        let existing = single
+            .then(|| {
+                self.prefs.profiles.iter().position(|p| {
+                    p.device() == Some(key.as_str())
+                        && p.name.eq_ignore_ascii_case(self.entry.trim())
+                })
+            })
+            .flatten();
+        let label = if existing.is_some() {
             "Update profile"
         } else if single {
             "Save profile"
         } else {
             "Save session"
         };
-        if self.save_actions(u, r, save_label, count > 0) {
+        if self.save_actions(u, r, label, !self.entry.trim().is_empty()) {
             let mut prefs = self.prefs.clone();
-            let changes = Preset::selected(self.entry.trim(), tasks, &self.profile_excluded);
-            if let Some(i) = self.profile_update {
+            let changes = Preset::selected(self.entry.trim(), tasks, &Default::default());
+            let saved_index = if let Some(i) = existing {
                 merge_device(&mut prefs.profiles[i], changes);
+                i
             } else {
                 if !self.valid_name(&changes.name) {
                     return;
                 }
                 prefs.profiles.push(changes);
-            }
-            let saved_index = self.profile_update.unwrap_or(prefs.profiles.len() - 1);
+                prefs.profiles.len() - 1
+            };
             if self.save(prefs) {
                 if single && self.page == Page::Devices {
                     let saved = self.prefs.profiles[saved_index].name.clone();
@@ -614,6 +589,41 @@ impl App {
                 }
                 self.closing = true;
             }
+        }
+    }
+
+    pub(in crate::app) fn save_default(&mut self, d: &Device, draft: &Draft, ctx: &Context) {
+        let options = draft.profile_options(d);
+        if options.is_empty() {
+            self.open(
+                Overlay::Messages(
+                    "No settings to save yet".into(),
+                    format!("No settings are available for {} yet.", name(d)),
+                ),
+                ctx,
+            );
+            return;
+        }
+        let mut prefs = self.prefs.clone();
+        let index = prefs.ensure_default(d);
+        let changes = Preset::selected("Default", &[(d.clone(), options)], &Default::default());
+        merge_device(&mut prefs.profiles[index], changes);
+        if self.save(prefs) {
+            let time = ctx.input(|i| i.time);
+            ctx.data_mut(|data| {
+                data.insert_temp(
+                    Id::new("saved profile notice"),
+                    (d.key.clone(), String::from("Default"), time),
+                )
+            });
+        } else {
+            self.open(
+                Overlay::Messages(
+                    "Profile could not be saved".into(),
+                    self.modal_error.clone(),
+                ),
+                ctx,
+            );
         }
     }
 
@@ -987,4 +997,57 @@ fn setups_resolve_updated_children_after_reload_and_keep_unselected_settings() {
         profiles[3].links.insert("m".into(), bad.into());
         assert!(profiles[3].targets(&profiles)["m"].is_none());
     }
+}
+
+#[test]
+fn default_profiles_are_scoped_to_each_device_and_survive_reload() {
+    let mut prefs = Prefs::default();
+    let mut setup = Preset::default();
+    for (key, brightness) in [("mouse", 85), ("keyboard", 31)] {
+        let d = Device {
+            key: key.into(),
+            ..Device::default()
+        };
+        let index = prefs.ensure_default(&d);
+        assert_eq!(prefs.ensure_default(&d), index);
+        prefs.profiles[index]
+            .assignments
+            .get_mut(key)
+            .unwrap()
+            .push(Change::Brightness(brightness));
+        setup.links.insert(key.into(), "Default".into());
+    }
+    let loaded: Prefs = serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
+    let targets = setup.targets(&loaded.profiles);
+    assert_eq!(targets["mouse"].unwrap(), [Change::Brightness(85)]);
+    assert_eq!(targets["keyboard"].unwrap(), [Change::Brightness(31)]);
+}
+#[test]
+fn current_profile_uses_readings_and_acknowledged_write_only_settings() {
+    let mut draft = Draft::default();
+    let level = Change::Brightness(120);
+    draft.edit(level.clone());
+    assert!(!draft.matches_profile(&level));
+    draft.accepted.push(level.clone());
+    assert!(draft.matches_profile(&level));
+    draft.live.brightness = Some(80);
+    assert!(!draft.matches_profile(&level));
+    draft.live.brightness = Some(120);
+    assert!(draft.matches_profile(&level));
+}
+
+#[test]
+fn empty_firefly_preset_gets_a_wave_without_claiming_it_is_running() {
+    let d = Device {
+        pid: 0x0c04,
+        kind: Kind::Mat,
+        effects: vec![Effect::Wave],
+        ..Default::default()
+    };
+    let draft = Draft {
+        previous_wave: Some(65),
+        ..Default::default()
+    };
+    assert_eq!(draft.initial_profile_options(&d), [Change::TimedWave(65)]);
+    assert!(!draft.matches_profile(&Change::TimedWave(65)));
 }

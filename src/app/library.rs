@@ -12,12 +12,22 @@ enum RowAction {
     Delete(usize),
 }
 
+fn compatible_setting<'a>(device: &Device, op: &'a Change) -> Option<std::borrow::Cow<'a, Change>> {
+    use std::borrow::Cow;
+    if device.seiren()
+        && device.effects.contains(&Effect::Wave)
+        && matches!(op, Change::RainbowWave(WAVE_MIN..=100))
+    {
+        Some(Cow::Owned(Change::Light(Effect::Wave, [0; 3])))
+    } else {
+        service::valid(device, op).then_some(Cow::Borrowed(op))
+    }
+}
 struct ProfilePlan {
     tasks: Vec<service::Task>,
     offline: usize,
     missing: usize,
     unsupported: usize,
-    conflicts: usize,
 }
 
 pub(super) fn unique_target<'a>(
@@ -341,7 +351,6 @@ impl App {
             offline: 0,
             missing: 0,
             unsupported: 0,
-            conflicts: 0,
         };
         for (key, changes) in profile.targets(&self.prefs.profiles) {
             let Some(changes) = changes else {
@@ -358,29 +367,11 @@ impl App {
             };
             let mut supported = vec![];
             for change in changes {
-                // Older profiles could save a speed the microphone never retained.
-                if device.seiren()
-                    && device.effects.contains(&Effect::Wave)
-                    && matches!(change, Change::RainbowWave(WAVE_MIN..=100))
-                {
-                    service::set(&mut supported, Change::Light(Effect::Wave, [0; 3]));
-                    continue;
-                }
-                if service::valid(device, change) {
-                    service::set(&mut supported, change.clone());
+                if let Some(op) = compatible_setting(device, change) {
+                    service::set(&mut supported, op.into_owned());
                 } else {
                     plan.unsupported += 1;
                 }
-            }
-            if let Some(draft) = self.drafts.get(key) {
-                plan.conflicts += supported
-                    .iter()
-                    .filter(|change| {
-                        draft.staged.iter().any(|current| {
-                            service::same_field(current, change) && current != *change
-                        })
-                    })
-                    .count();
             }
             if !supported.is_empty() {
                 plan.tasks.push((device.clone(), supported));
@@ -445,70 +436,21 @@ impl App {
             "Connect a device that supports the saved settings.".to_owned()
         } else if self.busy {
             "Wait for the current device operation to finish.".to_owned()
-        } else if plan.conflicts != 0 {
-            format!(
-                "Preview replaces {} overlapping pending {}. Apply keeps them staged and writes the listed settings.",
-                plan.conflicts,
-                if plan.conflicts == 1 { "edit" } else { "edits" },
-            )
         } else {
-            "Preview stages the listed edits. Apply writes them to the listed devices.".to_owned()
+            String::new()
         };
-        paragraph(
-            &p,
-            x,
-            r.bottom() - 97.,
-            r.width(),
-            &guidance,
-            if plan.conflicts == 0 && plan.missing == 0 {
-                MUTED
-            } else {
-                ORANGE
-            },
-        );
+        if !guidance.is_empty() {
+            paragraph(&p, x, r.bottom() - 97., r.width(), &guidance, MUTED);
+        }
         let y = r.bottom() - 43.;
         let enabled = !plan.tasks.is_empty() && plan.missing == 0 && !self.busy;
-        if action(u, at(r.right() - 390., y, 92., 42.), "Cancel", false, true) {
+        if action(u, at(r.right() - 245., y, 92., 42.), "Cancel", false, true) {
             self.closing = true;
-        }
-        if action(
-            u,
-            at(r.right() - 286., y, 132., 42.),
-            "Preview edits",
-            false,
-            enabled,
-        ) {
-            // Show the controls for an edit from this profile immediately.
-            if let Some((device, changes)) = plan.tasks.first() {
-                self.select(device, u.input(|i| i.time));
-                if let Some(change) = changes.first() {
-                    self.tab = match change {
-                        Change::Keys(_) => Tab::Keys,
-                        Change::Audio(_) => Tab::Audio,
-                        Change::Mic(_) => Tab::Controls,
-                        op if Tab::Mouse.contains(op) => Tab::Mouse,
-                        op if op.customization() => Tab::Customize,
-                        _ => Tab::Light,
-                    };
-                }
-            }
-            for (device, changes) in plan.tasks {
-                let draft = self.drafts.entry(device.key.clone()).or_default();
-                for change in changes {
-                    if let Change::Keys(colors) = &change {
-                        draft.keys.clone_from(colors);
-                    }
-                    draft.edit(change);
-                }
-            }
-            self.page = Page::Devices;
-            self.closing = true;
-            return;
         }
         if action(
             u,
             at(r.right() - 142., y, 142., 42.),
-            "Apply to devices",
+            "Apply setup",
             true,
             enabled,
         ) {
@@ -535,7 +477,11 @@ impl App {
             .prefs
             .profiles
             .iter()
-            .filter(|p| p.links.values().any(|name| *name == profile.name))
+            .filter(|p| {
+                profile
+                    .device()
+                    .is_some_and(|key| p.links.get(key) == Some(&profile.name))
+            })
             .map(|p| p.name.as_str())
             .collect::<Vec<_>>();
         let message = if !used_by.is_empty() {
@@ -863,7 +809,7 @@ fn library_row(
     let x = r.left() + 23.;
     let y = r.center().y;
     let remove = at(r.right() - 44., y - 18., 35., 36.);
-    let open = at(remove.left() - 82., y - 18., 76., 36.);
+    let open = at(remove.left() - 102., y - 18., 96., 36.);
     let mut text_right = open.left() - 14.;
     if let Some(trigger) = trigger {
         let f = bold(12.);
@@ -889,7 +835,18 @@ fn library_row(
         13.,
         MUTED,
     );
-    if action(u, open, open_label, false, can_open) {
+    if matches!(
+        open_label,
+        "Applying…" | "Current" | "Offline" | "Empty" | "Unavailable"
+    ) {
+        p.text(
+            open.center(),
+            Align2::CENTER_CENTER,
+            open_label,
+            bold(14.),
+            if open_label == "Current" { MINT } else { MUTED },
+        );
+    } else if action(u, open, open_label, false, can_open) {
         return Some(true);
     }
     if can_delete {
