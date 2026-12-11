@@ -5,6 +5,7 @@ use std::{collections::BTreeSet, sync::Arc};
 mod controls;
 mod diagram;
 mod scenes;
+mod zones;
 
 const SEA: [[u8; 3]; 3] = [[92, 255, 200], [101, 205, 250], [176, 144, 255]];
 const BASIC: u16 = 0x0c02;
@@ -194,7 +195,7 @@ fn seed(d: &Device, draft: Option<&Draft>, example: bool) -> Scene {
                 b.speed = v
                     .timed_wave
                     .or_else(|| s.saved_pace())
-                    .unwrap_or(50)
+                    .unwrap_or(WAVE_DEFAULT)
                     .clamp(20, 100);
             }
         }
@@ -371,9 +372,24 @@ impl App {
         let devices = demo_devices();
         self.studio.demo = true;
         self.studio.work = example(&devices);
+        if std::env::args().any(|a| a == "--studio-rainbow") {
+            for d in devices.iter().filter(|d| d.pid != BASIC) {
+                let scene = self.studio.work.set.devices.get_mut(&d.key).unwrap();
+                Arc::make_mut(scene).leds.fill(Brush {
+                    effect: Effect::Wave,
+                    speed: WAVE_DEFAULT,
+                    ..Default::default()
+                });
+            }
+        }
         if focus {
-            self.studio.focus = Some(devices[0].key.clone());
-            self.studio.select(&devices[0], vec![68]);
+            let d = std::env::args()
+                .find_map(|a| a.strip_prefix("--studio-device=")?.parse::<usize>().ok())
+                .and_then(|index| devices.get(index))
+                .unwrap_or(&devices[0]);
+            self.studio.focus = Some(d.key.clone());
+            self.studio
+                .select(d, vec![if d.blackwidow() { 68 } else { 0 }]);
         } else {
             self.studio.select(&devices[1], vec![0]);
             if std::env::args().any(|a| a == "--studio-picker") {

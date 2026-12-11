@@ -13,7 +13,7 @@ pub struct PowerBlank {
 }
 
 enum Transport {
-    Matrix(MatrixBlank),
+    Matrix(Box<MatrixBlank>),
     Mouse(mouse::PowerBlank),
 }
 
@@ -37,12 +37,12 @@ impl PowerBlank {
             let light = Lighting::for_pid(group.pid).ok_or("Lighting interface unavailable.")?;
             let endpoint = lighting_endpoint(group.pid, &group.endpoints)
                 .ok_or("Lighting interface unavailable.")?;
-            Transport::Matrix(MatrixBlank::prepare(
+            Transport::Matrix(Box::new(MatrixBlank::prepare(
                 d.pid,
                 &light,
                 endpoint,
                 last_brightness,
-            )?)
+            )?))
         };
         Ok(Self { transport })
     }

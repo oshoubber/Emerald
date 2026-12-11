@@ -52,6 +52,7 @@ pub struct Collection {
 pub struct HidHandle {
     raw: HANDLE,
     feature_len: usize,
+    pid: u16,
     exchange_lock: &'static Mutex<()>,
 }
 
@@ -59,6 +60,7 @@ struct ReplyTiming {
     delay: Duration,
     polls: usize,
     retry_getters: bool,
+    retry_frame: bool,
 }
 
 impl ReplyTiming {
@@ -66,13 +68,28 @@ impl ReplyTiming {
         delay: Duration::from_millis(100),
         polls: 2,
         retry_getters: false,
+        retry_frame: false,
     };
 
+    // A verified volatile frame may be replayed when the reply slot holds
+    // another command. Poll between resends to allow a late reply to arrive.
+    fn frame() -> Self {
+        Self {
+            polls: 12,
+            retry_frame: true,
+            ..Self::fast(Duration::from_millis(5))
+        }
+    }
+
+    fn resend_on_mismatch(&self, command: u8, poll: usize) -> bool {
+        (self.retry_getters && command & 0x80 != 0) || (self.retry_frame && matches!(poll, 2 | 6))
+    }
     fn fast(delay: Duration) -> Self {
         Self {
             delay: delay.min(Duration::from_millis(10)),
             polls: 5,
             retry_getters: true,
+            retry_frame: false,
         }
     }
 }
@@ -96,6 +113,7 @@ impl HidHandle {
         {
             return Err("The device control interface changed. Wait for it to reconnect.".into());
         }
+        handle.pid = endpoint.pid;
         handle.feature_len = usize::from(caps.FeatureReportByteLength);
         handle.exchange_lock = &EXCHANGE[usize::from(endpoint.pid & 255)];
         Ok(handle)
@@ -122,6 +140,7 @@ impl HidHandle {
         Ok(Self {
             raw,
             feature_len: 0,
+            pid: 0,
             exchange_lock: &EXCHANGE[0],
         })
     }
@@ -241,12 +260,18 @@ impl HidHandle {
                 } else {
                     self.send_feature_with_len(&frame, self.feature_len)?;
                 }
-            } else if verify {
-                self.exchange_razer_locked(
-                    report_id,
-                    *p,
-                    ReplyTiming::fast(Duration::from_millis(5)),
-                )?;
+            } else if verify && needs_frame_reply(self.pid, p[7]) {
+                // Keyboard rows are buffered and the final mode command commits
+                // the frame. Verify that commit once without replaying it.
+                let timing = if self.pid == super::KEYBOARD {
+                    ReplyTiming {
+                        retry_frame: false,
+                        ..ReplyTiming::frame()
+                    }
+                } else {
+                    ReplyTiming::frame()
+                };
+                self.exchange_razer_locked(report_id, *p, timing)?;
             } else {
                 let mut frame = [0; 91];
                 frame[1..].copy_from_slice(p);
@@ -297,13 +322,10 @@ impl HidHandle {
     ) -> Result<Vec<u8>, String> {
         let request = &report[1..];
         let length = self.feature_len;
-        // A getter can be retried if another lighting utility changed the reply slot.
-        // A setter is sent once, with bounded polling while the device reports busy.
-        let retry_getter = request[7] & 0x80 != 0 && timing.retry_getters;
         let mut send = true;
         let mut last_error = "The device did not reply".to_owned();
         // Stale and busy replies share one poll budget.
-        for _ in 0..timing.polls {
+        for poll in 0..timing.polls {
             if send {
                 self.send_feature_with_len(report, length)?;
                 send = false;
@@ -316,10 +338,10 @@ impl HidHandle {
             let response = &reply[1..report.len()];
             if !matches_request(request, response) {
                 last_error = format!(
-                    "Expected HID reply {:02X}/{:02X}/{:02X}, received {:02X}/{:02X}/{:02X}. Another lighting utility may be active",
+                    "Expected HID reply {:02X}/{:02X}/{:02X}, received {:02X}/{:02X}/{:02X}.",
                     request[1], request[6], request[7], response[1], response[6], response[7]
                 );
-                send = retry_getter;
+                send = timing.resend_on_mismatch(request[7], poll);
                 continue;
             }
             match response[0] {
@@ -407,6 +429,10 @@ pub(super) fn volatile_frame(p: &[u8; 90], compact: bool) -> bool {
         } else {
             matches!(p[1], 0x1f | 0x3f | 0xff) && p[5] <= 80
         }
+}
+
+fn needs_frame_reply(pid: u16, command: u8) -> bool {
+    pid != super::KEYBOARD || command != 3
 }
 
 fn matches_request(request: &[u8], response: &[u8]) -> bool {
@@ -500,12 +526,12 @@ pub fn collections() -> Result<Vec<Collection>, String> {
         }
         let physical_key = physical_key(node, pid, &path_fields);
         let container = container_key(node, pid);
-        if let Some(key) = &container {
-            if physical_key.starts_with(r"usb\") {
-                containers
-                    .entry(key.clone())
-                    .or_insert_with(|| physical_key.clone());
-            }
+        if let Some(key) = &container
+            && physical_key.starts_with(r"usb\")
+        {
+            containers
+                .entry(key.clone())
+                .or_insert_with(|| physical_key.clone());
         }
         keys.push(container);
         collections.push(Collection {
@@ -516,10 +542,10 @@ pub fn collections() -> Result<Vec<Collection>, String> {
         });
     }
     for (item, container) in collections.iter_mut().zip(keys) {
-        if let Some(container) = container {
-            if !item.physical_key.starts_with(r"usb\") {
-                item.physical_key = containers.get(&container).cloned().unwrap_or(container);
-            }
+        if let Some(container) = container
+            && !item.physical_key.starts_with(r"usb\")
+        {
+            item.physical_key = containers.get(&container).cloned().unwrap_or(container);
         }
     }
     Ok(collections)
@@ -600,10 +626,10 @@ fn physical_key(mut node: u32, pid: u16, fallback: &str) -> String {
     let usb_hardware_id = format!(r"usb\vid_1532&pid_{pid:04x}\");
     let initial_id = device_id(node);
     for _ in 0..12 {
-        if let Some(id) = device_id(node).map(|id| id.to_ascii_lowercase()) {
-            if id.starts_with(&usb_hardware_id) {
-                return id;
-            }
+        if let Some(id) = device_id(node).map(|id| id.to_ascii_lowercase())
+            && id.starts_with(&usb_hardware_id)
+        {
+            return id;
         }
         let mut parent = 0;
         if unsafe { CM_Get_Parent(&mut parent, node, 0) } != CR_SUCCESS {
@@ -753,4 +779,24 @@ mod tests {
         compact[61] = xor(&compact[1..61]);
         assert!(validate_payload(&compact, 1, 61).is_err());
     }
+}
+
+#[test]
+fn only_verified_frame_writes_retry_unrelated_replies() {
+    let frame = ReplyTiming::frame();
+    let attempts: Vec<_> = (0..frame.polls)
+        .filter(|&poll| frame.resend_on_mismatch(0x03, poll))
+        .collect();
+    assert_eq!(attempts, [2, 6]);
+    for poll in 0..12 {
+        assert!(!ReplyTiming::SLOW.resend_on_mismatch(0x03, poll));
+        assert!(!ReplyTiming::fast(Duration::from_millis(5)).resend_on_mismatch(0x03, poll));
+    }
+}
+
+#[test]
+fn blackwidow_buffers_rows_without_waiting_for_unrelated_replies() {
+    assert!(!needs_frame_reply(super::KEYBOARD, 3));
+    assert!(needs_frame_reply(super::KEYBOARD, super::MATRIX_EFFECT));
+    assert!(needs_frame_reply(super::FIREFLY, 3));
 }

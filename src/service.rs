@@ -52,7 +52,9 @@ fn sample(d: &Device, streams: &Streams, power: &power::Power) -> Reading {
         v.wave_delay = None;
         v.light = c.mode;
         v.studio = c.studio.clone();
-        if let Some(rate) = c.hz() {
+        if c.onboard {
+            v.note = format!("Rainbow Wave is running on the device. {}", v.note);
+        } else if let Some(rate) = c.hz() {
             v.note = format!(
                 "Emerald is sending {rate:.1} lighting frames per second. {}",
                 v.note
@@ -69,6 +71,8 @@ pub enum Job {
     DisplayOff(bool),
     InventoryChanged,
     Scan(bool),
+    DiscoverSetup,
+    RestoreSetup(Vec<Task>),
     PollAudio(String),
     Read(Device),
     Buttons(Device),
@@ -95,8 +99,67 @@ pub enum Event {
         warn: bool,
     },
     Error(String),
+    SetupReady,
     Done,
 }
+
+// Start independent USB devices together. A paired mouse shares its dock's
+// command channel, so start both on the same lane, in the setup's order.
+fn start_setup_streams(
+    tasks: &[Task],
+    streams: &Streams,
+    power: &power::Power,
+    events: &Sender<Event>,
+    ctx: &egui::Context,
+) -> std::collections::BTreeMap<String, Result<Clock, String>> {
+    let mut lanes = std::collections::BTreeMap::new();
+    for (device, changes) in tasks {
+        let Some(effect) = changes.first() else {
+            continue;
+        };
+        if !valid(device, effect) || !effect.streamed(device) || streams.contains_key(&device.key) {
+            continue;
+        }
+        if power.needs_restore(&device.key) {
+            continue;
+        }
+        let lane = if device.basilisk() {
+            0x00a4
+        } else {
+            device.pid
+        };
+        lanes
+            .entry(lane)
+            .or_insert_with(Vec::new)
+            .push((device, effect));
+    }
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = lanes
+            .into_values()
+            .map(|lane| {
+                scope.spawn(move || {
+                    lane.into_iter()
+                        .map(|(device, effect)| {
+                            let result = Clock::start(
+                                device.clone(),
+                                effect,
+                                events.clone(),
+                                ctx.clone(),
+                                || {},
+                            );
+                            (device.key.clone(), result)
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().expect("lighting worker panicked"))
+            .collect()
+    })
+}
+
 pub fn start(ctx: egui::Context, prefs: &crate::storage::Prefs) -> (Sender<Job>, Receiver<Event>) {
     let (tx, jobs) = mpsc::channel();
     let (events, rx) = mpsc::channel();
@@ -210,8 +273,14 @@ pub fn start(ctx: egui::Context, prefs: &crate::storage::Prefs) -> (Sender<Job>,
             let foreground = !background
                 && matches!(
                     &job,
-                    Job::Scan(_) | Job::Read(_) | Job::Buttons(_) | Job::Write(_)
+                    Job::Scan(_)
+                        | Job::DiscoverSetup
+                        | Job::Read(_)
+                        | Job::Buttons(_)
+                        | Job::Write(_)
+                        | Job::RestoreSetup(_)
                 );
+            let restoring = matches!(job, Job::RestoreSetup(_));
             match job {
                 Job::Stop { shutdown, done } => {
                     if shutdown {
@@ -247,7 +316,7 @@ pub fn start(ctx: egui::Context, prefs: &crate::storage::Prefs) -> (Sender<Job>,
                     emit(Event::AudioState(key, hardware::audio::read()));
                     continue;
                 }
-                Job::Scan(all) => match hardware::discover() {
+                Job::Scan(_) | Job::DiscoverSetup => match hardware::discover() {
                     Ok(mut devices) => {
                         devices.sort_by_key(|d| {
                             (
@@ -264,11 +333,16 @@ pub fn start(ctx: egui::Context, prefs: &crate::storage::Prefs) -> (Sender<Job>,
                                 d.key.clone(),
                             )
                         });
-                        streams.retain(|k, c| c.active() && attached(k, &devices));
+                        streams.retain(|k, c| c.active() && (c.keyboard || attached(k, &devices)));
                         power.inventory(&devices, |key, state| emit(Event::Power(key, state)));
                         emit(Event::Devices(devices.clone()));
+                        if matches!(job, Job::DiscoverSetup) {
+                            known = devices;
+                            emit(Event::SetupReady);
+                            continue;
+                        }
                         for d in &devices {
-                            if all || !known.contains(d) {
+                            if matches!(job, Job::Scan(true)) || !known.contains(d) {
                                 emit(Event::Sample(d.key.clone(), sample(d, &streams, &power)));
                             }
                         }
@@ -278,7 +352,18 @@ pub fn start(ctx: egui::Context, prefs: &crate::storage::Prefs) -> (Sender<Job>,
                 },
                 Job::Read(d) => emit(Event::Sample(d.key.clone(), sample(&d, &streams, &power))),
                 Job::Buttons(d) => emit(Event::Buttons(d.key.clone(), hardware::read_buttons(&d))),
-                Job::Write(tasks) => {
+                Job::Write(tasks) | Job::RestoreSetup(tasks) => {
+                    let mut started = if restoring {
+                        start_setup_streams(&tasks, &streams, &power, &events, &ctx)
+                    } else {
+                        Default::default()
+                    };
+                    let remaining: Vec<_> = known
+                        .iter()
+                        .filter(|d| {
+                            restoring && !tasks.iter().any(|(target, _)| target.key == d.key)
+                        })
+                        .collect();
                     for (d, changes) in tasks {
                         let mut sent = vec![];
                         let mut lines = vec![];
@@ -312,16 +397,20 @@ pub fn start(ctx: egui::Context, prefs: &crate::storage::Prefs) -> (Sender<Job>,
                                 continue;
                             }
                             let result = if op.streamed(&d) {
-                                Clock::start(
-                                    d.clone(),
-                                    op,
-                                    events.clone(),
-                                    ctx.clone(),
-                                    release_previous,
-                                )
-                                .map(|clock| {
-                                    streams.insert(d.key.clone(), clock);
-                                })
+                                started
+                                    .remove(&d.key)
+                                    .unwrap_or_else(|| {
+                                        Clock::start(
+                                            d.clone(),
+                                            op,
+                                            events.clone(),
+                                            ctx.clone(),
+                                            release_previous,
+                                        )
+                                    })
+                                    .map(|clock| {
+                                        streams.insert(d.key.clone(), clock);
+                                    })
                             } else {
                                 if field(op) == "Lighting" {
                                     release_previous();
@@ -363,7 +452,9 @@ pub fn start(ctx: egui::Context, prefs: &crate::storage::Prefs) -> (Sender<Job>,
                                 }
                             }
                         }
-                        std::thread::sleep(std::time::Duration::from_millis(110));
+                        if changes.iter().any(|op| !op.streamed(&d)) {
+                            std::thread::sleep(std::time::Duration::from_millis(110));
+                        }
                         let mut value = sample(&d, &streams, &power);
                         if changes
                             .iter()
@@ -391,6 +482,14 @@ pub fn start(ctx: egui::Context, prefs: &crate::storage::Prefs) -> (Sender<Job>,
                                 matches_value(&value, &op)
                             };
                             let status = match result {
+                                Some(true)
+                                    if matches!(op, Change::TimedWave(_))
+                                        && streams
+                                            .get(&d.key)
+                                            .is_some_and(|clock| clock.onboard) =>
+                                {
+                                    "Onboard Wave acknowledged"
+                                }
                                 Some(true) if op.streamed(&d) => "Streaming from Emerald",
                                 Some(true) => "confirmed by device",
                                 Some(false) => "readback differs",
@@ -426,6 +525,9 @@ pub fn start(ctx: egui::Context, prefs: &crate::storage::Prefs) -> (Sender<Job>,
                             text: lines.join("\n"),
                             warn,
                         });
+                    }
+                    for d in remaining {
+                        emit(Event::Sample(d.key.clone(), sample(d, &streams, &power)));
                     }
                 }
             }
@@ -536,7 +638,10 @@ pub fn valid(d: &Device, op: &Change) -> bool {
         Change::Mic(_) => d.seiren(),
         Change::RainbowWave(speed) => d.wave_speed() && (WAVE_MIN..=100).contains(speed),
         Change::Light(e, _) => {
-            d.effects.contains(e) && (!op.streamed(d) || hardware::wave::supported(d))
+            d.effects.contains(e)
+                && (!op.streamed(d)
+                    || hardware::wave::supported(d)
+                    || (*e == Effect::Spectrum && hardware::wave::single_zone(d)))
         }
         Change::Keys(colors) => d.pid == 0x0228 && !d.effects.is_empty() && colors.len() == 132,
         Change::Brightness(_) => d.brightness,

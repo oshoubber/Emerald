@@ -199,7 +199,7 @@ impl Config {
         Ok(())
     }
 
-    fn has_rules(&self) -> bool {
+    pub(crate) fn has_rules(&self) -> bool {
         self.gaming != GamingMode::Off
             || (self.remaps_enabled && (!self.standard.is_empty() || !self.hypershift.is_empty()))
             || (self.snap_enabled && !self.snap_pairs.is_empty())

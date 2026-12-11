@@ -25,15 +25,32 @@ jobs:
           if ($env:GITHUB_REF_NAME -cne "v$($package.version)") {
             throw 'The release tag must match the Emerald version in Cargo.toml.'
           }
-      - name: Fetch locked dependencies
-        run: cargo fetch --locked
+      - name: Fetch locked Windows dependencies
+        run: cargo fetch --locked --target x86_64-pc-windows-msvc
+      - name: Check formatting and lint all app targets
+        shell: pwsh
+        run: |
+          rustup component add rustfmt clippy
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo clippy --offline --locked --release --all-features --all-targets -- -D warnings
       - name: Test and package the portable executable
         shell: pwsh
-        run: ./package.ps1
+        run: |
+          ./package.ps1
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $notes = "docs/releases/$env:GITHUB_REF_NAME.md"
+            if (Test-Path -LiteralPath $notes) {
+              Copy-Item -LiteralPath $notes -Destination dist/notes.md
+            }
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: Emerald-Windows-x64
-          path: dist/Emerald.exe
+          path: |
+            dist/Emerald.exe
+            dist/notes.md
           if-no-files-found: error
 
   release:
@@ -50,7 +67,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          sha256sum Emerald.exe > Emerald.exe.sha256
           flags=()
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
-          gh release create "$GITHUB_REF_NAME" Emerald.exe --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --title "Emerald $GITHUB_REF_NAME" --generate-notes "${flags[@]}"
+          if [[ "$GITHUB_REF_NAME" == *-* || "$GITHUB_REF_NAME" == v0.2.0 ]]; then flags+=(--prerelease); fi
+          if [[ -f notes.md ]]; then flags+=(--notes-file notes.md); else flags+=(--generate-notes); fi
+          gh release create "$GITHUB_REF_NAME" Emerald.exe Emerald.exe.sha256 --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "Emerald $GITHUB_REF_NAME" "${flags[@]}"

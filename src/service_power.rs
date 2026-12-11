@@ -63,6 +63,10 @@ impl Power {
         matches!(self.blanks.get(key), Some((_, Blank::Stream)))
     }
 
+    pub fn needs_restore(&self, key: &str) -> bool {
+        self.blanks.contains_key(key)
+    }
+
     fn blank(&mut self, d: &Device, streams: &Streams) -> Result<(), String> {
         if synapse_active() {
             return Err("Exit Synapse and Chroma to use automatic lighting.".into());

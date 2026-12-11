@@ -797,7 +797,7 @@ impl Motion {
     }
     pub fn arcs(&self) -> [f32; 16] {
         let mut data = [0.; 16];
-        for (arc, slot) in self.arcs.iter().zip(data.chunks_exact_mut(4)) {
+        for (arc, slot) in self.arcs.iter().zip(data.as_chunks_mut::<4>().0) {
             slot.copy_from_slice(&[
                 arc.angle,
                 arc.span,

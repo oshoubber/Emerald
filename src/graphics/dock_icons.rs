@@ -36,18 +36,6 @@ impl DockIcon<'_> {
 const DOCK_RADIUS: f32 = 5.8;
 const DOCK_HALF_STRAIGHT: f32 = 5.0;
 
-// Intersect a ray with the capsule so Studio zones follow the same outline.
-pub(crate) fn dock_face(angle: f32) -> Pos2 {
-    let (sin, cos) = angle.sin_cos();
-    let distance = if DOCK_RADIUS * sin.abs() <= DOCK_HALF_STRAIGHT * cos.abs() {
-        DOCK_RADIUS / cos.abs()
-    } else {
-        DOCK_HALF_STRAIGHT * sin.abs()
-            + (DOCK_RADIUS.powi(2) - (DOCK_HALF_STRAIGHT * cos).powi(2)).sqrt()
-    };
-    pos2(12.0 + distance * cos, 12.0 + distance * sin)
-}
-
 fn mouse_dock(icon: &DockIcon<'_>) {
     let center = icon.point(pos2(12., 12.));
     let radius = DOCK_RADIUS * icon.scale;

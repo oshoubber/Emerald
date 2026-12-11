@@ -86,9 +86,11 @@ pub fn device(pid: u16, endpoints: &[HidEndpoint]) -> Option<Device> {
         connection: spec.connection.into(),
         note: note.into(),
         dpi_max: control_available.then_some(spec.dpi_max),
-        rates: control_available
-            .then(|| spec.rates().to_vec())
-            .unwrap_or_default(),
+        rates: if control_available {
+            spec.rates().to_vec()
+        } else {
+            Default::default()
+        },
         idle: control_available,
         ..Device::default()
     })

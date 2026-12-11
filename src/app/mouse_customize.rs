@@ -207,7 +207,9 @@ impl App {
                 Change::ScrollAcceleration,
             ),
         ] {
-            wheel_switch(u, r, s, name, detail, on, change, draft);
+            if let Some(next) = wheel_switch(u, r, s, name, detail, on) {
+                draft.edit(change(next));
+            }
         }
         let divider = band(261., 0.);
         p.line_segment(
@@ -342,9 +344,7 @@ fn wheel_switch(
     name: &str,
     detail: &str,
     on: Option<bool>,
-    change: fn(bool) -> Change,
-    draft: &mut Draft,
-) {
+) -> Option<bool> {
     let p = u.painter();
     let button = Rect::from_min_max(pos2(r.right() - 47., r.top()), r.max);
     if let Some(on) = on {
@@ -372,12 +372,11 @@ fn wheel_switch(
             )
             .on_hover_text(detail);
         }
-        if toggle(u, button, name, on) {
-            draft.edit(change(!on));
-        }
+        toggle(u, button, name, on).then_some(!on)
     } else {
         title(p, r.left(), r.center().y, name, (15. * s).max(12.), WHITE);
         unavailable(p, r, s);
+        None
     }
 }
 
@@ -603,7 +602,7 @@ fn assignment_choice(
                     }
                 });
             let choice =
-                (*modifiers != 0 || *usage != 0).then(|| Action::Keyboard(*modifiers, *usage));
+                (*modifiers != 0 || *usage != 0).then_some(Action::Keyboard(*modifiers, *usage));
             let preview = choice.map_or_else(|| "Select a key or modifier".into(), Action::label);
             u.label(RichText::new(preview).color(MINT));
             editor_footer(u, menu, choice)

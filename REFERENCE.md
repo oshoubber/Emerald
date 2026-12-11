@@ -4,7 +4,7 @@
 
 Each push to `master` tests and packages the Windows x64 executable. Download the **Emerald-Windows-x64** artifact from the [workflow run](https://github.com/oshoubber/Emerald/actions/workflows/windows-release.yml).
 
-To publish a release, push a tag matching the version in `Cargo.toml` with a leading `v` (for example, `v0.1.0`). After the tagged build passes, GitHub publishes its `Emerald.exe` with generated release notes. Versions with a prerelease suffix are marked as prereleases.
+To publish, push a tag matching the version in `Cargo.toml` with a leading `v`. GitHub publishes the tested executable and a SHA-256 checksum. Release notes come from `docs/releases/<tag>.md` when present. The v0.2.0 public beta and versions with prerelease suffixes are marked as prereleases.
 
 ## Running Emerald
 
@@ -12,7 +12,11 @@ Emerald is an independent Windows x64 app for selected Razer devices. Open `dist
 
 X hides Emerald in the Windows tray. Minimize keeps it on the taskbar. Click the tray icon or reopen the desktop shortcut to restore the window. Right-click the tray icon to exit.
 
-Choose a device on the left. Click the DPI reading for precise X and Y values. Connection and battery are read-only. Select ⓘ to the right of Refresh for device readings and notes. Changes stay pending until you apply them. Profiles in the top navigation can save and apply settings across devices.
+**Preferences → Pause Razer services** is optional. Exit Synapse first, then approve the Windows prompt. Emerald stops the Chroma SDK service, SDK server, diagnostics, Experience, Elevation and Gaming Services Updater where installed. These services stay disabled for all Windows users across restarts, including when Emerald is closed. Chroma integrations and Razer updates may be unavailable while paused. Drivers and Game Manager are left alone.
+
+Switch it off to restore each service’s original startup mode and restart the ones that were running. Restore before removing Emerald. If you uninstall Synapse first, restore skips missing services. Emerald keeps the recovery record in the machine registry until restoration succeeds.
+
+Choose a device on the left. Click the DPI reading for precise X and Y values. Connection and battery are read-only. Select ⓘ beside the connection status for device readings and notes. Changes stay pending until you apply them. Profiles in the top navigation can save and apply settings across devices.
 
 The Base Station icon in `assets/headset-stand.svg` is adapted from [IcoSVG’s CC0 headphone stand](https://icosvg.com/icon/icosvg-headphone-stand). The native renderer draws its vector strokes at display scale.
 
@@ -20,13 +24,19 @@ Choose Lighting on a device. Apply changes sends lighting edits only. With no pe
 
 Available settings depend on the model and connection. Synapse may interrupt device replies or override lighting. Unknown readings stay unset. Other models and firmware versions may require additional device support. Emerald does not yet replace every Synapse feature.
 
-Emerald remembers the Wave speed for each device. Where adjustable, the initial speed is 50%. “Last sent” means Emerald remembers an acknowledged command and cannot read the current timing from the device. An external lighting app can override it. Launch with `--lighting` to open the selected device’s Lighting controls.
+Emerald remembers the Wave speed for each device. Where adjustable, the initial speed is 75%. “Last sent” means Emerald remembers an acknowledged command and cannot read the current timing from the device. An external lighting app can override it. Launch with `--lighting` to open the selected device’s Lighting controls.
 
-On supported devices Emerald streams temporary Rainbow Wave frames on a shared clock at 25 Hz. At the 50% default a cycle takes two seconds. At 25% it takes four seconds and at 100% it takes one. The default reflects visual feedback that the earlier one-second cycle was about twice as fast as Synapse. Synapse Quick Effects shows no Wave speed slider on the devices tested. An offline renderer comparison cannot establish the visible cycle time on the hardware.
+Emerald streams Rainbow Wave on a shared 25 Hz clock where supported. At 75%, three cycles take four seconds. At 50% a cycle takes two seconds and at 100% it takes one. These timings describe the software animation. Firmware timing varies by device.
 
-Streaming works in the tray. On exit, Emerald attempts to return to the previous onboard effect or a fallback Wave. Firefly V2 falls back to onboard Wave at 50%. A stream stops if Synapse or Chroma opens. Ordinary launches leave lighting alone. The explicit `--apply-wave-defaults` launch option replaces the lighting effect on every compatible device present at startup with streamed Wave at 50%, leaving brightness and other controls untouched. It allows up to five minutes for a remembered sleeping mouse to wake. Startup results and frame rates are logged in `%TEMP%\Emerald-wave-<PID>.log`.
+Lighting continues in the tray. On exit, Emerald attempts to restore the previous onboard effect. Firefly V2 falls back to onboard Wave at 75%. Opening Synapse or Chroma interrupts active streams. A normal launch restores the selected setup. Use `--apply-wave-defaults` only for recovery. It overrides the selected setup for that launch and requests 75% Wave on eligible devices without changing brightness. It allows up to five minutes for a remembered mouse to wake.
 
 Older profiles and devices without streaming support use firmware timing. It sends a delay of 80 at 50%, 53 at 75%, and 40 at 100%. [OpenRazer’s Wave implementation](https://github.com/openrazer/openrazer/blob/master/driver/razerchromacommon.c) documents the speed direction. The delay byte has no established conversion to the time between visible cycles on each model. Sharing a percentage does not guarantee synchronization.
+
+### Onboard Rainbow Wave
+
+The BlackWidow Elite and Base Station Chroma use a temporary onboard effect for quick Rainbow Wave. This avoids continuous USB writes for those two devices. Their animations can drift apart. Studio and other software effects still use streamed frames.
+
+Set `EMERALD_STARTUP_TIMING=1` for a diagnostic launch. The startup log in `%TEMP%\Emerald-wave-<PID>.log` records acknowledgements and stream rates. Acknowledgement confirms that the device accepted a command. Check Windows Kernel-PnP Device Management event 1010 separately for disconnects.
 
 ## Basilisk V3 Pro
 
@@ -48,7 +58,7 @@ When Windows ends the session for shutdown or restart, Emerald attempts to switc
 
 ## Saving a profile
 
-Open Profiles and choose Save profile before or after applying settings. Emerald lists the most recent settings applied this session and any pending edits for the devices shown in the app. A pending edit replaces the applied value for that field. Uncheck any settings you want to leave out. Saving stores the selected assignments locally and sends no device commands. Saved profiles survive a restart. The unsaved session list clears on exit.
+Every device starts with a Default profile. **Save** updates it with available settings and pending edits. **Save as new** creates another named profile. Saving is local and sends no device commands. In Profiles, use **New setup** to link one profile per device. Choose a **Current setup** to apply it now and restore it on launch. Select **None** to stop automatic restoration. Updating a linked profile changes what the setup applies next time.
 
 ## Additional lighting effects
 
@@ -70,7 +80,7 @@ These are Emerald implementations with their own animation timings. Apart from k
 
 In Customize, select a key on the US ANSI diagram or find it by name. Choose a keyboard key, mouse button or scroll direction, saved macro, saved profile or keyboard lighting effect. You can also disable the key. Choose a hold key for Hypershift (initially Caps Lock) to access a second layer. Fn, Pause and Num Lock are unavailable as software triggers.
 
-Assignments and Snap Tap pairs are saved locally. Software controls start disabled each session. Turn on **Enable software controls** and choose **Apply changes**. For a saved Snap Tap pair, you can also choose **Enable for this session** beside the inactive status, then **Apply changes**. This enables all configured keyboard rules. Ctrl + Shift + Esc stops them.
+Assignments and Snap Tap pairs are saved locally. The **Snap Tap** switch takes effect immediately and keeps its editable pairs. Automatic setup restoration leaves system-wide keyboard controls off at launch. Enable them in Customize or explicitly apply a profile with those controls enabled. Ctrl + Shift + Esc stops them.
 
 These are Windows software rules. They affect every keyboard while the Elite is connected and Emerald is running, including in the tray. Disconnect detection can take two seconds. Raw input games and elevated apps can bypass these controls. The mouse and keyboard use independent Hypershift layers. The game-only option applies to Gaming Mode. Choose a game's executable to include windowed games and exclude other full-screen apps. An empty game list uses Windows full-screen detection. Snap Tap gives the most recently pressed key in a pair priority and resumes the other if still held. Check your game’s rules before using it.
 

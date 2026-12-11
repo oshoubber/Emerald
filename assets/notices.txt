@@ -1,6 +1,6 @@
 Emerald third-party notices
 Cargo target x86_64-pc-windows-msvc
-Cargo.lock SHA-256 92496153C13427C74CD9413D7F9C3BEB07F6D8F40D02F31BC46DC2F42E3C9CBF
+Cargo.lock SHA-256 18DB44BCBC00F3BFE4A89A690E3E02343181A69D8D610C8E059F5EC8DB8D1310
 
 The Cargo inventory includes normal and build dependencies for this target.
 License expressions are from package metadata. Notices that differ only in spacing are shared.
@@ -93,10 +93,10 @@ pxfm v0.1.30 | BSD-3-Clause OR Apache-2.0 [59] [60]
 quote v1.0.47 | MIT OR Apache-2.0 [2] [3]
 raw-window-handle v0.6.2 | MIT OR Apache-2.0 OR Zlib [2] [64] [65]
 scopeguard v1.2.0 | MIT OR Apache-2.0 [10] [66]
-serde v1.0.229 | MIT OR Apache-2.0 [2] [3]
-serde_core v1.0.229 | MIT OR Apache-2.0 [2] [3]
-serde_derive v1.0.229 | MIT OR Apache-2.0 [2] [3]
-serde_json v1.0.154 | MIT OR Apache-2.0 [2] [3]
+serde v1.0.230 | MIT OR Apache-2.0 [2] [3]
+serde_core v1.0.230 | MIT OR Apache-2.0 [2] [3]
+serde_derive v1.0.230 | MIT OR Apache-2.0 [2] [3]
+serde_json v1.0.157 | MIT OR Apache-2.0 [2] [3]
 simd-adler32 v0.3.10 | MIT [67]
 smallvec v1.16.6 | MIT OR Apache-2.0 [10] [68]
 smol_str v0.2.2 | MIT OR Apache-2.0 [3] [10]

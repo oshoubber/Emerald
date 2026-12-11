@@ -11,6 +11,48 @@ fn setup_header(index: Option<usize>) -> f32 {
 }
 
 impl Draft {
+    pub(in crate::app) fn profile_changed(
+        &self,
+        d: &Device,
+        prefs: &Prefs,
+        dpi: Option<&Change>,
+    ) -> bool {
+        if d.waiting {
+            return false;
+        }
+        let saved = prefs
+            .default_index(&d.key)
+            .map(|i| prefs.profiles[i].assignments[&d.key].as_slice())
+            .unwrap_or_default();
+        // Avoid building a complete profile on every animation frame. Only
+        // user edits and applied settings can make Save appear.
+        if let Some(op) = dpi
+            && !saved.contains(op)
+        {
+            return true;
+        }
+        let edited = |op: &Change| {
+            !dpi.is_some_and(|v| service::same_field(v, op))
+                && self
+                    .staged
+                    .iter()
+                    .chain(&self.applied)
+                    .any(|v| service::same_field(v, op))
+        };
+        if self
+            .staged
+            .iter()
+            .chain(&self.applied)
+            .all(|op| saved.contains(op))
+        {
+            return false;
+        }
+        // Use the same final values as Save, including staged reversions and
+        // device readback that supersedes a previous write.
+        self.profile_options(d)
+            .iter()
+            .any(|op| edited(op) && !saved.contains(op))
+    }
     fn matches_profile(&self, op: &Change) -> bool {
         service::matches_value(&self.live, op).unwrap_or_else(|| self.accepted.contains(op))
     }
@@ -188,6 +230,77 @@ impl App {
             .unwrap_or_else(|| "Disconnected device".into())
     }
 
+    fn setup_selector(&mut self, u: &mut Ui, row: Rect) {
+        let current = self.prefs.current_setup().map(|p| p.name.as_str());
+        title(
+            u.painter(),
+            row.left(),
+            row.center().y,
+            "Current setup",
+            14.,
+            WHITE,
+        );
+        let bounds = Rect::from_min_max(row.left_top() + vec2(113., 0.), row.right_bottom());
+        let field = choice(
+            u,
+            bounds,
+            "current setup",
+            current.unwrap_or("None"),
+            14.,
+            ICE,
+        );
+        let mut selection = None;
+        if !self.busy && !self.read_only {
+            menu(u, &field, |u| {
+                u.set_width((bounds.width() - 16.).max(100.));
+                ScrollArea::vertical().max_height(190.).show(u, |u| {
+                    let setups = self.prefs.profiles.iter().filter(|p| p.device().is_none());
+                    for (i, name) in std::iter::once(None)
+                        .chain(setups.map(|p| Some(p.name.as_str())))
+                        .enumerate()
+                    {
+                        let (_, r) = u.allocate_space(vec2(u.available_width(), 32.));
+                        let label = name.unwrap_or("None");
+                        let (response, hover, _) = hit(u, r, ("setup", i), label);
+                        let active = current == name;
+                        u.painter().rect_filled(
+                            r,
+                            7.,
+                            WHITE.gamma_multiply(if active { 0.12 } else { 0.08 * hover }),
+                        );
+                        title(
+                            u.painter(),
+                            r.left() + 9.,
+                            r.center().y,
+                            &shortened(u.painter(), label, r.width() - 36., bold(14.)),
+                            14.,
+                            if active { ICE } else { WHITE },
+                        );
+                        if active {
+                            glyph(
+                                u.painter(),
+                                pos2(r.right() - 13., r.center().y),
+                                0xe73e,
+                                13.,
+                                MINT,
+                            );
+                        }
+                        if response.clicked() {
+                            selection = Some(name.map(str::to_owned));
+                            u.memory_mut(|m| m.close_popup());
+                        }
+                    }
+                });
+            });
+        }
+        if let Some(name) = selection
+            && name.as_deref() != current
+            && self.select_setup(name.as_deref())
+        {
+            self.resume_setup(true);
+        }
+    }
+
     pub(super) fn profile_page(&mut self, u: &mut Ui, body: Rect, primary: Rect) {
         let p = u.painter().clone();
         let width = (body.width() - 16.) * 0.53;
@@ -199,20 +312,7 @@ impl App {
             title(&p, r.left() + 18., r.top() + 27., heading, 18., WHITE);
         }
         let can_save = !self.read_only && !self.writing;
-        let has_sessions = self
-            .devices
-            .iter()
-            .filter(|d| {
-                self.drafts
-                    .get(&d.key)
-                    .is_some_and(|s| !s.applied.is_empty() || !s.staged.is_empty())
-            })
-            .count()
-            > 1;
-        if has_sessions && action(u, primary, "Save session", false, can_save) {
-            self.entry.clear();
-            self.open_library_input(Overlay::Profile(self.profile_tasks().into()), u.ctx());
-        }
+        let mut changed_devices = 0;
 
         let has_profiles = self.prefs.profiles.iter().any(|p| p.device().is_some());
         if action(
@@ -232,6 +332,7 @@ impl App {
             }
         }
         let mut selected = None;
+        let mut details = None;
         let mut save_key = None;
         let mut new_profile = false;
         if keys.is_empty() {
@@ -252,7 +353,24 @@ impl App {
                     let (_, row) = u.allocate_space(vec2(u.available_width(), 46.));
                     let p = u.painter();
                     let save = at(row.right() - 62., row.center().y - 16., 60., 32.);
-                    let new = at(save.left() - 104., save.top(), 98., 32.);
+                    let changed = device.is_some_and(|d| {
+                        self.drafts
+                            .get(key)
+                            .is_some_and(|draft| draft.profile_changed(d, &self.prefs, None))
+                    });
+                    if changed {
+                        changed_devices += 1;
+                    }
+                    let new = at(
+                        if changed {
+                            save.left() - 104.
+                        } else {
+                            save.right() - 98.
+                        },
+                        save.top(),
+                        98.,
+                        32.,
+                    );
                     p.circle_filled(
                         pos2(row.left() + 10., row.center().y),
                         3.5,
@@ -262,7 +380,12 @@ impl App {
                         p,
                         row.left() + 23.,
                         row.center().y,
-                        &shortened(p, &self.device_label(key), row.width() - 201., bold(15.)),
+                        &shortened(
+                            p,
+                            &self.device_label(key),
+                            new.left() - row.left() - 35.,
+                            bold(15.),
+                        ),
                         15.,
                         WHITE,
                     );
@@ -271,7 +394,7 @@ impl App {
                             new_profile = true;
                             save_key = Some(key.to_owned());
                         }
-                        if action(u, save, "Save", true, can_save) {
+                        if changed && action(u, save, "Save", true, can_save) {
                             save_key = Some(key.to_owned());
                         }
                     } else {
@@ -300,15 +423,29 @@ impl App {
                             .map(change_text)
                             .collect::<Vec<_>>()
                             .join("  ·  ");
-                        self.profile_row(u, i, &detail, &mut selected);
+                        self.profile_row(u, i, &detail, &mut selected, &mut details);
                     }
                 });
             }
         });
 
+        if changed_devices > 1 && action(u, primary, "Save session", false, can_save) {
+            self.entry.clear();
+            self.open_library_input(Overlay::Profile(self.profile_tasks().into()), u.ctx());
+        }
         let mut inset = list_inset(right);
+        let has_setups = self.prefs.profiles.iter().any(|p| p.device().is_none());
+        if has_setups {
+            self.setup_selector(
+                u,
+                at(inset.left() + 6., inset.top(), inset.width() - 12., 36.),
+            );
+            inset.min.y += 42.;
+        }
         let help = if self.read_only {
             "Saving is disabled because Emerald could not read your preferences."
+        } else if has_setups {
+            "Applies when selected and each time Emerald starts."
         } else if !has_profiles {
             "Save a device profile to start a linked setup."
         } else {
@@ -323,7 +460,7 @@ impl App {
                 help,
                 MUTED,
             );
-        if self.prefs.profiles.iter().all(|p| p.device().is_some()) {
+        if !has_setups {
             empty_state(
                 &p,
                 inset.center(),
@@ -351,7 +488,7 @@ impl App {
                             .collect::<Vec<_>>()
                             .join("  +  ")
                     };
-                    self.profile_row(u, i, &detail, &mut selected);
+                    self.profile_row(u, i, &detail, &mut selected, &mut details);
                 }
             });
         }
@@ -366,6 +503,9 @@ impl App {
             }
             self.drafts.insert(d.key.clone(), draft);
         }
+        if let Some(index) = details {
+            self.open(Overlay::Apply(self.prefs.profiles[index].clone()), u.ctx());
+        }
         match selected {
             Some(RowAction::Open(index)) => {
                 let profile = &self.prefs.profiles[index];
@@ -379,7 +519,11 @@ impl App {
                         }
                     }
                 } else {
-                    self.open(Overlay::Apply(profile.clone()), u.ctx());
+                    let profile = profile.clone();
+                    let plan = self.plan_profile(&profile);
+                    if !self.apply_setup_plan(&profile.name, plan, true) {
+                        self.open(Overlay::Apply(profile), u.ctx());
+                    }
                 }
             }
             Some(RowAction::Delete(index)) => self.open(Overlay::DeleteProfile(index), u.ctx()),
@@ -393,6 +537,7 @@ impl App {
         index: usize,
         detail: &str,
         selected: &mut Option<RowAction>,
+        details: &mut Option<usize>,
     ) {
         u.push_id(index, |u| {
             let profile = &self.prefs.profiles[index];
@@ -422,7 +567,7 @@ impl App {
                 Some(key.as_str()) == profile.device() && name == &profile.name
             });
             let action_label = if setup {
-                "Open"
+                "Apply"
             } else if pending {
                 "Applying…"
             } else if target.is_none() {
@@ -438,20 +583,24 @@ impl App {
             } else {
                 "Apply"
             };
+            let mut show_details = false;
             if let Some(open) = library_row(
                 u,
                 row,
-                if setup { PROFILE_COLOR } else { SKY },
-                &profile.name,
-                detail,
-                None,
-                action_label,
-                setup || (ready && !current && !self.busy && !pending),
-                !self.read_only && !profile.is_default(),
-                if setup {
-                    "Delete setup"
-                } else {
-                    "Delete profile"
+                LibraryRow {
+                    accent: if setup { PROFILE_COLOR } else { SKY },
+                    name: &profile.name,
+                    details: detail,
+                    trigger: None,
+                    open_label: action_label,
+                    can_open: !self.busy && (setup || (ready && !current && !pending)),
+                    can_delete: !self.read_only && !profile.is_default(),
+                    delete_label: if setup {
+                        "Delete setup"
+                    } else {
+                        "Delete profile"
+                    },
+                    setup_details: setup.then_some(&mut show_details),
                 },
             ) {
                 *selected = Some(if open {
@@ -459,6 +608,9 @@ impl App {
                 } else {
                     RowAction::Delete(index)
                 });
+            }
+            if show_details {
+                *details = Some(index);
             }
         });
     }
@@ -1050,4 +1202,45 @@ fn empty_firefly_preset_gets_a_wave_without_claiming_it_is_running() {
     };
     assert_eq!(draft.initial_profile_options(&d), [Change::TimedWave(65)]);
     assert!(!draft.matches_profile(&Change::TimedWave(65)));
+}
+
+#[test]
+fn save_only_shows_for_unsaved_edits_on_the_affected_device() {
+    let mut prefs = Prefs::default();
+    let device = Device {
+        key: "mouse".into(),
+        dpi_max: Some(30000),
+        rates: vec![500],
+        ..Default::default()
+    };
+    let i = prefs.ensure_default(&device);
+    prefs.profiles[i].assignments.insert(
+        device.key.clone(),
+        vec![Change::Rate(500), Change::Dpi(800, 800)],
+    );
+    let mut draft = Draft::default();
+    draft.live.dpi = Some((800, 800));
+    draft.live.rate = Some(500);
+    let original = Change::Dpi(800, 800);
+    let new = Change::Dpi(1200, 1200);
+    assert!(!draft.profile_changed(&device, &prefs, None));
+    assert!(draft.profile_changed(&device, &prefs, Some(&new)));
+    draft.edit(new.clone());
+    assert!(draft.profile_changed(&device, &prefs, None));
+    assert!(!draft.profile_changed(&device, &prefs, Some(&original)));
+    draft.edit(original.clone());
+    assert!(!draft.profile_changed(&device, &prefs, None));
+    draft.applied(&original);
+    draft.live.dpi = Some((1200, 1200));
+    draft.applied(&new);
+    assert!(draft.profile_changed(&device, &prefs, None));
+    let update = Preset::selected(
+        "Default",
+        &[(device.clone(), draft.profile_options(&device))],
+        &Default::default(),
+    );
+    merge_device(&mut prefs.profiles[i], update);
+    assert!(!draft.profile_changed(&device, &prefs, None));
+    draft.edit(original);
+    assert!(draft.profile_changed(&device, &prefs, None));
 }

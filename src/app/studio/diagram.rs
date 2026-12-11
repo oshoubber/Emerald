@@ -1,4 +1,3 @@
-use super::controls::{choice, menu};
 use super::*;
 
 struct Target {
@@ -108,6 +107,13 @@ impl<'a> Drawing<'a> {
         }
     }
 
+    fn zone_hover(&self, device: usize, zone: usize, over: bool) -> f32 {
+        let ctx = self.p.ctx();
+        let id = self.response.id.with((device, zone));
+        let t = ctx.animate_bool_with_time(id, over, ctx.style().animation_time);
+        t * t * (3. - 2. * t)
+    }
+
     fn device(&mut self, ed: &Editor, d: &Device, id: usize, r: Rect, t: f64) {
         let p = self.p;
         let scene = &ed.work.set.devices[&d.key];
@@ -119,7 +125,7 @@ impl<'a> Drawing<'a> {
         let sizes = [
             (592., 185.),
             (100., 155.),
-            (96., 88.),
+            (96., 104.),
             (210., 190.),
             (580., 215.),
             (96., 88.),
@@ -208,14 +214,11 @@ impl<'a> Drawing<'a> {
                             );
                         }
                     }
-                    let col = if pick(i) { ACC } else { rgb(pixels[i]) };
-                    glow(p, z.center(), 18. * s, 21. * s, col.gamma_multiply(0.39));
-                    p.rect_filled(z, 6. * s, col);
-                    border(p, z, 6. * s, if over || pick(i) { WHITE } else { EDGE });
+                    zones::light_cell(p, z, rgb(pixels[i]), pick(i), self.zone_hover(id, i, over));
                 }
             }
             2 => {
-                crate::graphics::dock_icons::dock(p, pt(0., 0.), 110. * s, EDGE, false);
+                crate::graphics::dock_icons::dock(p, pt(0., 0.), 94. * s, EDGE, false);
             }
             3 | 4 => {
                 shell(body, 15. * s);
@@ -240,121 +243,99 @@ impl<'a> Drawing<'a> {
                 }
             }
             5 => {
-                shell(card(0., 25., 90., 33.), 8. * s);
-                line(pt(0., 15.), pt(0., -32.), 5., MUTED);
-                p.add(Shape::line(
-                    vec![
-                        pt(-28., -25.),
-                        pt(-13., -30.),
-                        pt(0., -32.),
-                        pt(13., -30.),
-                        pt(28., -25.),
-                    ],
-                    Stroke::new(5. * s, MUTED),
+                shell(card(0., 25., 90., 33.), 9. * s);
+                let pen = Stroke::new(4. * s, MUTED);
+                p.line_segment([pt(0., 9.), pt(0., -32.)], pen);
+                let arc = [pt(-27., -25.), pt(-27., -35.), pt(27., -35.), pt(27., -25.)];
+                p.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                    arc,
+                    false,
+                    C::TRANSPARENT,
+                    pen,
                 ));
+                for tip in [arc[0], arc[3]] {
+                    p.circle_filled(tip, 2. * s, MUTED);
+                }
+                for x in [-18., 0., 18.] {
+                    p.rect_filled(card(x, 22., 10., 3.), 1.5 * s, EDGE);
+                }
             }
             _ => {
-                shell(card(0., -10., 41., 60.), 17. * s);
-                p.add(Shape::line(
-                    vec![
-                        pt(-26., 0.),
-                        pt(-24., 13.),
-                        pt(-15., 24.),
-                        pt(0., 28.),
-                        pt(15., 24.),
-                        pt(24., 13.),
-                        pt(26., 0.),
-                    ],
-                    Stroke::new(2.6 * s, MUTED),
+                shell(card(0., -10., 46., 62.), 20. * s);
+                let pen = Stroke::new(2.7 * s, MUTED);
+                p.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                    [pt(-28., -3.), pt(-28., 37.), pt(28., 37.), pt(28., -3.)],
+                    false,
+                    C::TRANSPARENT,
+                    pen,
                 ));
-                line(pt(0., 28.), pt(0., 41.), 2.6, MUTED);
-                line(pt(-15., 41.), pt(15., 41.), 2.6, MUTED);
+                for x in [-28., 28.] {
+                    p.circle_filled(pt(x, -3.), pen.width * 0.5, MUTED);
+                }
+                line(pt(0., 27.), pt(0., 40.), 2.7, MUTED);
+                p.rect_filled(card(0., 40., 32., 3.), 1.5 * s, MUTED);
                 p.circle_filled(pt(0., 10.), 3.3 * s, EDGE);
-                for (i, rgb_value) in pixels.iter().enumerate() {
-                    let [x, y] = d.led_point(i);
-                    let z = card((x + 0.46) * 3.15, y * 3.65 - 12., 3.2, 12.);
-                    let over = self.target(id, Some(i), z.expand(s));
-                    p.rect_filled(z, s, rgb(*rgb_value));
-                    if pick(i) || over {
-                        border(p, z.expand(s), s, if over { WHITE } else { ACC })
-                    }
+                let cells = zones::microphone(pt(0., -12.), s, p.ctx().pixels_per_point());
+                for (i, (cell, hit)) in cells.into_iter().enumerate() {
+                    let over = self.target(id, Some(i), hit);
+                    zones::light_cell(
+                        p,
+                        cell,
+                        rgb(pixels[i]),
+                        pick(i),
+                        self.zone_hover(id, i, over),
+                    );
                 }
                 return;
             }
         }
         let start = if k == 1 { 2 } else { 0 };
-        let n = pixels.len();
-        let points: Vec<_> = (start..n)
-            .map(|i| {
-                let [x, y] = d.led_point(i);
-                match k {
-                    1 => pt(
-                        x * if y > 4. {
-                            8.3
-                        } else if y < -4. {
-                            9.5
-                        } else {
-                            10.8
-                        },
-                        y * 10. + 4.,
-                    ),
-                    2 => {
-                        let rim = crate::graphics::dock_icons::dock_face(y.atan2(x));
-                        pt((rim.x - 12.) * 110. / 24., (rim.y - 12.) * 110. / 24.)
-                    }
-                    3 => {
-                        body.center()
-                            + vec2(
-                                x * (body.width() * 0.5 - 7. * s) / 8.,
-                                y * (body.height() * 0.5 - 7. * s) / 6.,
-                            )
-                    }
-                    _ => pt(8. * x, 25. + 3. * y),
-                }
-            })
-            .collect();
-        let closed = k == 2 || k == 3;
-        for (j, &xy) in points.iter().enumerate() {
-            let i = j + start;
-            let a = if j == 0 && !closed {
-                xy
-            } else {
-                xy.lerp(points[(j + points.len() - 1) % points.len()], 0.48)
-            };
-            let b = if j + 1 == points.len() && !closed {
-                xy
-            } else {
-                xy.lerp(points[(j + 1) % points.len()], 0.48)
-            };
-            let mut over = false;
-            for edge in [a, b] {
-                let bounds = Rect::from_two_pos(xy, edge);
-                let pad = (if k == 5 { 2.3 } else { 4.8 }) * s;
-                over |= self.target(
-                    id,
-                    Some(i),
-                    bounds.expand2(vec2(
-                        (pad - bounds.width() / 2.).max(0.),
-                        (pad - bounds.height() / 2.).max(0.),
-                    )),
-                );
+        let count = pixels.len() - start;
+        // Distances follow wire order. LEDs on opposite sides of a device
+        // mirror each other even when the desk is scaled to a fractional DPI.
+        let (rail, width, pitch, first, direction) = match k {
+            1 => {
+                let rail = zones::Rail::new(card(0., 0., 84., 139.), 41. * s);
+                (rail, 3.8, rail.open_pitch(count, 57. * s), -5., 1.)
             }
-            let color = rgb(pixels[i]);
-            let width = if k == 5 { 2.8 } else { 3.6 };
-            let stroke = |w, col| {
-                p.add(Shape::line(vec![a, xy, b], Stroke::new(w * s, col)));
-            };
-            stroke(
-                width + if pick(i) || over { 2.6 } else { 0.6 },
-                if over {
-                    WHITE
-                } else if pick(i) {
-                    ACC
-                } else {
-                    EDGE
-                },
+            2 => {
+                let rail = zones::Rail::new(card(0., 0., 53., 94.), 26.5 * s);
+                (rail, 4.3, rail.loop_pitch(count), 5., -1.)
+            }
+            3 => {
+                let rail = zones::Rail::new(body.shrink(7. * s), 10. * s);
+                (rail, 3.8, rail.loop_pitch(count), -(count as f32) * 0.5, 1.)
+            }
+            5 => {
+                let rail = zones::Rail::new(card(0., 25., 79., 22.), 6. * s);
+                (rail, 3.3, rail.open_pitch(count, 8. * s), -7., 1.)
+            }
+            _ => unreachable!(),
+        };
+        let pixel = 1. / p.ctx().pixels_per_point();
+        let width = (width * s).max(1.7 * pixel).min(pitch * 0.55);
+        let length = (pitch - width - (1.7 * s).max(pixel)).max(pitch * 0.20);
+        for (j, &color) in pixels[start..].iter().enumerate() {
+            let i = j + start;
+            let mid = (first + j as f32 * direction) * pitch;
+            let path = rail.segment(mid, length);
+            let pad = (width * 1.25).min(0.48 * pitch);
+            let mut over = false;
+            for pair in path.windows(2) {
+                let bounds = Rect::from_two_pos(pair[0], pair[1]);
+                let tangent = (pair[1] - pair[0]).normalized().abs();
+                let normal = vec2(tangent.y, tangent.x);
+                let inset = ((pitch - length) * 0.5 - pixel * 0.1).max(0.);
+                over |= self.target(id, Some(i), bounds.expand2(normal * pad + tangent * inset));
+            }
+            zones::strip(
+                p,
+                path,
+                width,
+                rgb(color),
+                pick(i),
+                self.zone_hover(id, i, over),
             );
-            stroke(width, color);
         }
     }
 }
@@ -444,9 +425,9 @@ impl App {
         }
         let mut lead = None;
         for (k, bounds, y) in [
-            (5, rect(131., 30., 106., 100.), 150.),
-            (6, rect(374., 30., 90., 100.), 150.),
-            (2, rect(605., 30., 106., 100.), 150.),
+            (5, rect(152., 25., 106., 100.), 150.),
+            (6, rect(420., 25., 90., 100.), 150.),
+            (2, rect(672., 25., 106., 100.), 150.),
             (4, rect(16., 215., 632., 259.), 503.),
             (3, rect(670., 215., 245., 259.), 503.),
             (0, rect(37., 245., 590., 199.), 192.),

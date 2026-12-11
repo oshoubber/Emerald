@@ -1,39 +1,5 @@
 use super::*;
 
-pub(super) fn menu<T>(u: &Ui, res: &Response, contents: impl FnOnce(&mut Ui) -> T) -> Option<T> {
-    let id = res.id.with("menu");
-    if res.clicked() {
-        u.memory_mut(|m| m.toggle_popup(id));
-    }
-    let side = if res.rect.center().y > u.ctx().screen_rect().center().y {
-        AboveOrBelow::Above
-    } else {
-        AboveOrBelow::Below
-    };
-    popup::popup_above_or_below_widget(
-        u,
-        id,
-        res,
-        side,
-        popup::PopupCloseBehavior::CloseOnClickOutside,
-        contents,
-    )
-}
-pub(super) fn choice(u: &Ui, r: Rect, key: &str, text: &str, size: f32, col: C) -> Response {
-    let (a, h, d) = hit(u, r, key, text);
-    let p = u.painter();
-    glass(p, r.shrink(d), 10., 0., h, c(0x152930));
-    title(
-        p,
-        r.left() + 10.,
-        r.center().y,
-        &shortened(p, text, r.width() - 32., bold(size)),
-        size,
-        col,
-    );
-    glyph(p, pos2(r.right() - 15., r.center().y), 0xe70d, 11., MUTED);
-    a
-}
 fn colors(u: &Ui, r: Rect, b: &mut Brush, show_gradient: bool) {
     let p = u.painter();
     let custom = show_gradient && b.gradient.is_some();
@@ -533,6 +499,9 @@ impl Editor {
                                         if active { ACC } else { WHITE },
                                     );
                                     if a.clicked() {
+                                        if b.effect != e && b.speed == b.effect.default_speed() {
+                                            b.speed = e.default_speed();
+                                        }
                                         b.effect = e;
                                         change = true;
                                         u.memory_mut(|m| m.close_popup())
@@ -598,7 +567,7 @@ impl Editor {
                         ACC,
                     );
                     let mut track = rect.expand2(vec2(4., 0.));
-                    let midpoint = (tag == "Speed").then_some(u16::from(WAVE_DEFAULT));
+                    let midpoint = (tag == "Speed").then_some(u16::from(b.effect.default_speed()));
                     if midpoint.is_some() {
                         track = track.translate(vec2(0., cell.center().y - track.center().y));
                         center_text(

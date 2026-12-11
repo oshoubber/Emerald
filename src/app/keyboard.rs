@@ -311,13 +311,14 @@ impl App {
 
         u.data_mut(|data| data.insert_temp(id, edit));
         if cfg != previous {
+            cfg.enabled = cfg.has_rules();
             draft.edit(Change::Keyboard(cfg));
         }
     }
 
     pub(super) fn keyboard_controls(&mut self, u: &mut Ui, layout: &Layout, draft: &mut Draft) {
         let mut cfg = draft.value().keyboard;
-        let previous = cfg.clone();
+        let mut previous = cfg.clone();
         let row = layout.row(91.);
         let body = Rect::from_min_max(
             row.min,
@@ -338,71 +339,39 @@ impl App {
             .auto_shrink([false, false])
             .max_height(body.height())
             .show(&mut form, |u| {
-                switch_row(u, "Enable software controls", &mut cfg.enabled, s);
-                field_label(
-                    u,
-                    "Applies to all keyboards while the Elite is connected. Starts off each time Emerald opens.",
-                    font,
-                );
-                let active = self.keyboard_runtime.active();
-                let status = self.keyboard_runtime.status();
-                if !cfg.snap_enabled
-                    && !cfg.enabled
-                    && !active
-                    && (cfg.remaps_enabled || cfg.gaming != GamingMode::Off)
-                {
-                    u.label(
-                        RichText::new("Turn on software controls to use these rules.")
-                            .size(font)
-                            .color(ORANGE),
-                    );
-                } else if active || !cfg.snap_enabled && cfg.enabled {
-                    u.label(
-                        RichText::new(status)
-                            .size(font)
-                            .color(if active { ACC } else { MUTED }),
-                    );
-                }
-                field_label(u, "Ctrl + Shift + Esc stops software controls.", font);
-                switch_row(u, "Use key assignments", &mut cfg.remaps_enabled, s);
-
-                u.spacing_mut().item_spacing.y = (8. * s).max(6.);
-                section(u, "Snap Tap", s);
-                let row = switch_row(u, "Prioritize the latest key", &mut cfg.snap_enabled, s);
-                u.interact(row, u.id().with("Snap Tap help"), Sense::hover())
-                    .on_hover_text("Takes effect when both keys in a pair are held.");
-                let snap_message = match snap_status(&cfg, &self.prefs.keyboard, active) {
-                    SnapStatus::SoftwareOff => {
-                        u.label(
-                            RichText::new("Snap Tap is inactive while software controls are off.")
-                                .size(font)
-                                .color(ORANGE),
-                        );
-                        let width = u.available_width().min((172. * s).max(155.));
-                        let (_, button) = u.allocate_space(vec2(width, (34. * s).max(29.)));
-                        if action(u, button, "Enable for this session", false, true) {
-                            cfg.enabled = true;
+                let mut snap = self.prefs.keyboard.enabled && self.prefs.keyboard.snap_enabled;
+                u.add_enabled_ui(!self.busy, |u| {
+                    let was_on = snap;
+                    let row = switch_row(u, "Snap Tap", &mut snap, s);
+                    u.interact(row, u.id().with("Snap Tap help"), Sense::hover())
+                        .on_hover_text("When both paired keys are held, the latest press wins. The default pair is A and D.");
+                    let mut pairs = self.prefs.keyboard.snap_pairs.clone();
+                    u.add_space(5. * s);
+                    u.scope(|u| snap_pairs(u, &mut pairs, s));
+                    if pairs != self.prefs.keyboard.snap_pairs && pairs.is_empty() {
+                        snap = false;
+                    }
+                    if snap != was_on || pairs != self.prefs.keyboard.snap_pairs {
+                        let mut prefs = self.prefs.clone();
+                        prefs.keyboard.snap_pairs = pairs;
+                        set_snap(&mut prefs.keyboard, snap);
+                        if self.save(prefs) {
+                            self.update_keyboard(u.ctx());
+                            draft.live.keyboard.clone_from(&self.prefs.keyboard);
+                            service::set(&mut draft.applied, Change::Keyboard(self.prefs.keyboard.clone()));
+                            for op in draft.accepted.iter_mut().chain(&mut draft.staged) {
+                                if let Change::Keyboard(value) = op {
+                                    value.snap_pairs.clone_from(&self.prefs.keyboard.snap_pairs);
+                                    set_snap(value, snap);
+                                }
+                            }
+                            cfg = draft.value().keyboard;
+                            previous.clone_from(&cfg);
+                        } else {
+                            self.alert = Some(("Snap Tap".into(), self.modal_error.clone()));
                         }
-                        field_label(
-                            u,
-                            "Enables all configured keyboard rules for this session.",
-                            font,
-                        );
-                        None
                     }
-                    SnapStatus::Pending => {
-                        Some(("Select Apply changes to update Snap Tap.", ORANGE))
-                    }
-                    SnapStatus::Empty => Some(("Add a key pair to use Snap Tap.", ORANGE)),
-                    SnapStatus::Starting => Some((status, MUTED)),
-                    SnapStatus::Active => Some(("Snap Tap is active.", ACC)),
-                    SnapStatus::Hidden => None,
-                };
-                if let Some((message, color)) = snap_message {
-                    u.label(RichText::new(message).size(font).color(color));
-                }
-                u.scope(|u| snap_pairs(u, &mut cfg, s));
-
+                });
                 section(u, "Gaming Mode", s);
                 let mode = match cfg.gaming {
                     GamingMode::Off => 0,
@@ -432,6 +401,7 @@ impl App {
                 u.add_space(5. * s);
             });
         if cfg != previous {
+            cfg.enabled = cfg.has_rules();
             draft.edit(Change::Keyboard(cfg));
         }
     }
@@ -565,62 +535,35 @@ fn field_label(u: &mut Ui, text: &str, size: f32) {
     u.label(RichText::new(text).size(size).color(MUTED));
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum SnapStatus {
-    Hidden,
-    SoftwareOff,
-    Pending,
-    Empty,
-    Starting,
-    Active,
-}
-
-fn snap_status(draft: &Config, applied: &Config, active: bool) -> SnapStatus {
-    if draft.snap_enabled && !draft.enabled && !applied.enabled {
-        SnapStatus::SoftwareOff
-    } else if (draft.snap_enabled || applied.snap_enabled)
-        && (draft.snap_enabled != applied.snap_enabled
-            || draft.enabled != applied.enabled
-            || draft.snap_pairs != applied.snap_pairs)
-    {
-        SnapStatus::Pending
-    } else if !draft.snap_enabled {
-        SnapStatus::Hidden
-    } else if draft.snap_pairs.is_empty() {
-        SnapStatus::Empty
-    } else if active {
-        SnapStatus::Active
-    } else {
-        SnapStatus::Starting
+fn set_snap(cfg: &mut Config, on: bool) {
+    cfg.snap_enabled = on;
+    if on && cfg.snap_pairs.is_empty() {
+        cfg.snap_pairs = Config::default().snap_pairs;
     }
+    cfg.enabled = on || (cfg.enabled && cfg.has_rules());
 }
 
 #[test]
-fn saved_snap_tap_requires_session_enable_and_apply() {
-    let mut saved = Config {
-        snap_enabled: true,
-        ..Config::default()
-    };
-    let mut draft = saved.clone();
-    assert_eq!(snap_status(&draft, &saved, false), SnapStatus::SoftwareOff);
-    draft.enabled = true;
-    assert_eq!(snap_status(&draft, &saved, false), SnapStatus::Pending);
-    saved.clone_from(&draft);
-    assert_eq!(snap_status(&draft, &saved, false), SnapStatus::Starting);
-    assert_eq!(snap_status(&draft, &saved, true), SnapStatus::Active);
-    draft.enabled = false;
-    assert_eq!(snap_status(&draft, &saved, true), SnapStatus::Pending);
-    draft.snap_enabled = false;
-    assert_eq!(snap_status(&draft, &saved, true), SnapStatus::Pending);
+fn snap_switch_preserves_pairs_and_independent_rules() {
+    let mut cfg = Config::default();
+    cfg.snap_pairs.clear();
+    set_snap(&mut cfg, true);
+    assert!(cfg.enabled && cfg.snap_enabled);
+    assert_eq!(cfg.snap_pairs, Config::default().snap_pairs);
+    cfg.gaming = GamingMode::Always;
+    set_snap(&mut cfg, false);
+    assert!(cfg.enabled && !cfg.snap_enabled);
+    cfg.gaming = GamingMode::Off;
+    set_snap(&mut cfg, false);
+    assert!(!cfg.enabled);
 }
-
-fn snap_pairs(u: &mut Ui, cfg: &mut Config, scale: f32) {
+fn snap_pairs(u: &mut Ui, pairs: &mut Vec<[u16; 2]>, scale: f32) {
     let gap = (11. * scale).max(8.);
     u.spacing_mut().item_spacing = vec2(gap, gap);
     u.spacing_mut().interact_size.y = (31. * scale).max(27.);
     let mut removed = None;
-    for index in 0..cfg.snap_pairs.len() {
-        let mut pair = cfg.snap_pairs[index];
+    for index in 0..pairs.len() {
+        let mut pair = pairs[index];
         u.push_id(("snap pair", index), |u| {
             u.horizontal(|u| {
                 let width = (u.available_width() - 16. - 24. - 3. * gap) * 0.5;
@@ -641,7 +584,7 @@ fn snap_pairs(u: &mut Ui, cfg: &mut Config, scale: f32) {
                             snap_supported(key)
                                 && (key == current
                                     || !pair.contains(&key)
-                                        && !cfg.snap_pairs.iter().any(|other| other.contains(&key)))
+                                        && !pairs.iter().any(|other| other.contains(&key)))
                         },
                     ) {
                         pair[side] = key;
@@ -657,13 +600,12 @@ fn snap_pairs(u: &mut Ui, cfg: &mut Config, scale: f32) {
                 }
             });
         });
-        cfg.snap_pairs[index] = pair;
+        pairs[index] = pair;
     }
     if let Some(index) = removed {
-        cfg.snap_pairs.remove(index);
+        pairs.remove(index);
     }
-    let available =
-        |key| snap_supported(key) && !cfg.snap_pairs.iter().any(|pair| pair.contains(&key));
+    let available = |key| snap_supported(key) && !pairs.iter().any(|pair| pair.contains(&key));
     let suggested = [[0x41, 0x44], [0x25, 0x27], [0x57, 0x53], [0x26, 0x28]]
         .into_iter()
         .find(|pair| pair.iter().copied().all(available))
@@ -678,10 +620,10 @@ fn snap_pairs(u: &mut Ui, cfg: &mut Config, scale: f32) {
         row,
         "Add pair",
         false,
-        suggested.is_some() && cfg.snap_pairs.len() < MAX_PAIRS,
+        suggested.is_some() && pairs.len() < MAX_PAIRS,
     ) && let Some(pair) = suggested
     {
-        cfg.snap_pairs.push(pair);
+        pairs.push(pair);
     }
 }
 

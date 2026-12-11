@@ -620,7 +620,8 @@ impl App {
                 at(r.right() - 58., y + 12., 52., 40.),
                 "Start with Windows",
                 enabled,
-            ) {
+            ) && !self.snapshot_mode
+            {
                 match startup::set_enabled(!enabled) {
                     Ok(()) => {
                         self.startup_enabled = Ok(!enabled);
@@ -696,36 +697,98 @@ impl App {
         ctx.request_repaint_after(Duration::from_secs_f64(
             (2. - (now - checked)).clamp(0.05, 2.),
         ));
-        let (padding, tint) = if status.conflict() {
-            let warning = at(x, y + 191., r.width(), 104.);
-            p.rect_filled(warning, 12., ERROR_RED.gamma_multiply(0.095));
-            border(p, warning, 12., ERROR_RED.gamma_multiply(0.48));
-            (12., ERROR_RED)
+        use synapse::Status;
+        let control = &mut self.razer_services;
+        control.refresh(ctx);
+        let services = control.summary;
+        let managed = services.is_some_and(|s| s.managed);
+        let blocked = !matches!(status, Status::Clear | Status::BackgroundComponents);
+        let (summary, tint) = if blocked {
+            (status.heading().to_string(), ERROR_RED)
+        } else if let Some(s) = services {
+            if managed && s.paused {
+                ("Services paused".into(), ACC)
+            } else if managed {
+                ("Restore needed".into(), ORANGE)
+            } else if s.installed == 0 {
+                (status.heading().to_string(), MUTED)
+            } else if s.running == 0 {
+                ("Services stopped".into(), MUTED)
+            } else {
+                (
+                    format!(
+                        "{} {} running",
+                        s.running,
+                        if s.running == 1 {
+                            "service"
+                        } else {
+                            "services"
+                        }
+                    ),
+                    ICE,
+                )
+            }
         } else {
-            (0., MUTED)
+            ("Checking services…".into(), MUTED)
         };
-        title(p, x + padding, y + 213., "Razer Synapse", 17., WHITE);
-        right(
-            p,
-            r.right() - padding,
-            y + 213.,
-            status.heading(),
-            14.,
-            tint,
-        );
+        title(p, x, y + 201., "Razer Synapse", 17., WHITE);
+        right(p, r.right(), y + 201., &summary, 14., tint);
+        let available = services.is_some_and(|s| s.managed || (s.installed > 0 && !s.paused));
+        let show_switch = available && (!blocked || managed);
+        if show_switch {
+            let name = "Pause Razer services";
+            title(p, x, y + 237., name, 16., WHITE);
+            let track = at(r.right() - 58., y + 217., 52., 40.);
+            if control.changing.is_some() {
+                egui::Spinner::new()
+                    .color(ACC)
+                    .paint_at(u, Rect::from_center_size(track.center(), vec2(19., 19.)));
+            } else if toggle(u, track, name, managed) && !self.snapshot_mode {
+                control.start(ctx, Some(!managed));
+            }
+        }
+        let (hint, ink) = match (control.changing, control.error, services) {
+            (Some(true), _, _) => ("Waiting for Windows to pause Razer services…", ICE),
+            (Some(false), _, _) => ("Restoring the previous startup settings…", ICE),
+            (_, Some(msg), _) => (msg, ORANGE),
+            (_, _, Some(s)) if managed && !s.paused => (
+                "Switch off to restore saved service settings before trying again.",
+                ORANGE,
+            ),
+            _ if blocked => (status.hint(), ERROR_RED),
+            _ if managed => (
+                "Paused for all users, even after restart. Switch off to restore the previous startup settings and running services.",
+                MUTED,
+            ),
+            _ if show_switch => (
+                "Stops Chroma, Experience, Elevation and the updater for all users until switched off, even after restart.",
+                MUTED,
+            ),
+            (_, _, Some(s)) if s.paused => (
+                "These services are already disabled outside Emerald.",
+                MUTED,
+            ),
+            (_, _, Some(_)) => (status.hint(), MUTED),
+            _ => ("Checking Windows services…", MUTED),
+        };
         paragraph(
             p,
-            x + padding,
-            y + 235.,
-            r.width() - 2. * padding,
-            status.hint(),
-            tint,
+            x,
+            y + if show_switch { 258. } else { 226. },
+            r.width(),
+            hint,
+            ink,
         );
+        p.hline(r.x_range(), y + 313., rule);
         label(
             p,
             x + 176.,
             y + 345.,
-            "Independent software · Unaffiliated with Razer",
+            concat!(
+                "Emerald ",
+                env!("CARGO_PKG_VERSION"),
+                " · Unaffiliated with Razer"
+            ),
             13.,
             MUTED,
         );
@@ -840,7 +903,19 @@ impl App {
                 self.other = self.entry.clone();
             }
         }
-        let save = action(
+        let candidate = self
+            .entry
+            .parse()
+            .ok()
+            .zip(self.other.parse().ok())
+            .map(|(x, y)| Change::Dpi(x, y));
+        let save = candidate.as_ref().is_some_and(|op| {
+            service::valid(d, op)
+                && self
+                    .drafts
+                    .get(&d.key)
+                    .is_some_and(|draft| draft.profile_changed(d, &self.prefs, Some(op)))
+        }) && action(
             u,
             at(r.right() - 294., r.bottom() - 40., 146., 40.),
             "Save to profile",

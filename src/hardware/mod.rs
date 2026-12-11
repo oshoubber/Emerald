@@ -12,6 +12,7 @@ pub mod audio;
 mod catalog;
 mod direct;
 mod hid;
+mod lighting_catalog;
 #[cfg(test)]
 mod live_tests;
 mod mouse;
@@ -27,7 +28,11 @@ pub use self::power::{PowerBlank, power_supported, remembers_brightness, shutdow
 use crate::model::{Change, Device, Effect, Kind, Reading};
 
 const KEYBOARD: u16 = 0x0228;
+#[cfg(test)]
+const V4_PRO: u16 = 0x028D;
+#[cfg(test)]
 const V3_PRO_WIRED: u16 = 0x025A;
+#[cfg(test)]
 const V3_PRO_RECEIVER: u16 = 0x025C;
 const FIREFLY: u16 = 0x0C04;
 const GOLIATHUS: u16 = 0x0C02;
@@ -53,6 +58,8 @@ struct Lighting {
     zone: u8,
     wave: bool,
     brightness_readable: bool,
+    storage: u8,
+    breathing: bool,
 }
 
 impl Lighting {
@@ -88,7 +95,22 @@ impl Lighting {
                 // Basic effects only. These models use the same extended effect and brightness
                 // payloads. Their physical matrix layouts are model-specific.
                 let model = catalog::lookup(pid)?;
-                (model.name, model.kind, model.lighting_tx?, 5, true, true)
+                if let Some(tx) = model.lighting_tx {
+                    (model.name, model.kind, tx, 5, true, true)
+                } else {
+                    let (transaction, zone, breathing, wave) =
+                        lighting_catalog::extended_lighting(pid)?;
+                    return Some(Self {
+                        name: model.name,
+                        kind: model.kind,
+                        transaction,
+                        zone,
+                        breathing,
+                        wave,
+                        storage: 0,
+                        brightness_readable: false,
+                    });
+                }
             }
         };
         Some(Self {
@@ -98,11 +120,16 @@ impl Lighting {
             zone,
             wave,
             brightness_readable,
+            storage: STORE,
+            breathing: true,
         })
     }
 
     fn effects(&self) -> Vec<Effect> {
-        let mut effects = vec![Effect::Static, Effect::Spectrum, Effect::Breathing];
+        let mut effects = vec![Effect::Static, Effect::Spectrum];
+        if self.breathing {
+            effects.push(Effect::Breathing);
+        }
         if self.wave {
             effects.push(Effect::Wave);
         }
@@ -129,7 +156,11 @@ impl Lighting {
                 .map_or("USB", |m| m.link.label())
                 .into(),
             note: note.into(),
-            effects: connected.then(|| self.effects()).unwrap_or_default(),
+            effects: if connected {
+                self.effects()
+            } else {
+                Default::default()
+            },
             brightness: connected,
             ..Device::default()
         }
@@ -143,18 +174,24 @@ impl Lighting {
         let [r, g, b] = rgb;
         let led = self.zone;
         match effect {
-            Effect::Off => self.payload(MATRIX_EFFECT, &[STORE, led, 0, 0, 0, 0]),
-            Effect::Static => self.payload(MATRIX_EFFECT, &[STORE, led, 1, 0, 0, 1, r, g, b]),
-            Effect::Breathing => self.payload(MATRIX_EFFECT, &[STORE, led, 2, 1, 0, 1, r, g, b]),
-            Effect::Spectrum => self.payload(MATRIX_EFFECT, &[STORE, led, 3, 0, 0, 0]),
+            Effect::Off => self.payload(MATRIX_EFFECT, &[self.storage, led, 0, 0, 0, 0]),
+            Effect::Static => {
+                self.payload(MATRIX_EFFECT, &[self.storage, led, 1, 0, 0, 1, r, g, b])
+            }
+            Effect::Breathing => {
+                self.payload(MATRIX_EFFECT, &[self.storage, led, 2, 1, 0, 1, r, g, b])
+            }
+            Effect::Spectrum => self.payload(MATRIX_EFFECT, &[self.storage, led, 3, 0, 0, 0]),
             Effect::Wave => self.wave_payload(crate::model::WAVE_BASE),
-            Effect::Reactive => self.payload(MATRIX_EFFECT, &[STORE, led, 5, 0, 2, 1, r, g, b]),
+            Effect::Reactive => {
+                self.payload(MATRIX_EFFECT, &[self.storage, led, 5, 0, 2, 1, r, g, b])
+            }
             _ => unreachable!("software lighting cannot be encoded as a firmware effect"),
         }
     }
 
     fn wave_payload(&self, delay: u8) -> [u8; 90] {
-        self.payload(MATRIX_EFFECT, &[STORE, self.zone, 4, 1, delay, 0])
+        self.payload(MATRIX_EFFECT, &[self.storage, self.zone, 4, 1, delay, 0])
     }
 
     fn effect_query(&self, pid: u16) -> Option<[u8; 90]> {
@@ -170,7 +207,7 @@ impl Lighting {
     fn change_payload(&self, change: &Change) -> Result<[u8; 90], String> {
         match *change {
             Change::Brightness(value) => {
-                Ok(self.payload(MATRIX_WRITE_BRIGHTNESS, &[STORE, self.zone, value]))
+                Ok(self.payload(MATRIX_WRITE_BRIGHTNESS, &[self.storage, self.zone, value]))
             }
             Change::RainbowWave(speed) if self.wave => {
                 Ok(self.wave_payload(crate::model::wave_delay(speed)))
@@ -216,17 +253,16 @@ fn physical_devices() -> Result<BTreeMap<String, PhysicalDevice>, String> {
             .sort_by(|left, right| left.path.cmp(&right.path));
     }
     merge_connection_routes(&mut devices, |device| {
-        if catalog::lookup(device.pid)?.lighting_tx.is_some() {
-            if let Some(id) = lighting_endpoint(device.pid, &device.endpoints)
+        if catalog::lookup(device.pid)?.lighting_tx.is_some()
+            && let Some(id) = lighting_endpoint(device.pid, &device.endpoints)
                 .and_then(|ep| HidHandle::open(ep).ok())
                 .and_then(|h| {
                     h.exchange_razer(0, razer_payload(0xFF, 0, 0x82, &[0; 22]))
                         .ok()
                 })
                 .and_then(|reply| mouse::wave::parse_serial(&reply[8..30]))
-            {
-                return Some(id);
-            }
+        {
+            return Some(id);
         }
         device
             .endpoints
@@ -513,14 +549,27 @@ fn attached_device(device: &Device) -> Result<Arc<PhysicalDevice>, String> {
 }
 
 fn lighting_endpoint(pid: u16, endpoints: &[HidEndpoint]) -> Option<&HidEndpoint> {
-    if matches!(pid, V3_PRO_WIRED | V3_PRO_RECEIVER) {
-        let mut matches = endpoints
-            .iter()
-            .filter(|ep| ep.pid == pid && ep.interface == Some(2) && ep.feature_len == 91);
-        let endpoint = matches.next()?;
-        if matches.next().is_none() {
-            return Some(endpoint);
+    let routes = lighting_catalog::routes(pid);
+    if !routes.is_empty() {
+        let mut candidates = endpoints.iter().filter(|ep| {
+            ep.pid == pid
+                && ep.feature_len == 91
+                && ep
+                    .interface
+                    .is_some_and(|i| routes.contains(&(i, ep.usage_page, ep.usage)))
+        });
+        if let Some(endpoint) = candidates.next() {
+            return candidates.next().is_none().then_some(endpoint);
         }
+        // Keep the established V3 Pro interface-2 fallback for older Windows descriptors.
+        if matches!(pid, 0x025A | 0x025C) {
+            let mut legacy = endpoints
+                .iter()
+                .filter(|ep| ep.pid == pid && ep.feature_len == 91 && ep.interface == Some(2));
+            let ep = legacy.next()?;
+            return legacy.next().is_none().then_some(ep);
+        }
+        return None;
     }
     if pid == SEIREN {
         let mut matches = endpoints.iter().filter(|ep| {
@@ -572,13 +621,11 @@ fn keyboard_packets(colors: &[[u8; 3]], lighting: &Lighting) -> Result<Vec<[u8; 
         return Err("The keyboard matrix requires 132 RGB colors".into());
     }
     let mut packets = Vec::with_capacity(KEYBOARD_ROWS + 1);
-    for (row, colors) in colors.chunks_exact(KEYBOARD_COLS).enumerate() {
+    for (row, colors) in colors.as_chunks::<KEYBOARD_COLS>().0.iter().enumerate() {
         let mut args = [0; 5 + KEYBOARD_COLS * 3];
         args[2] = row as u8;
         args[4] = KEYBOARD_COLS as u8 - 1;
-        for (rgb, slot) in colors.iter().zip(args[5..].chunks_exact_mut(3)) {
-            slot.copy_from_slice(rgb);
-        }
+        args[5..].copy_from_slice(colors.as_flattened());
         packets.push(lighting.payload(0x03, &args));
     }
     let mut custom = [0; 12];
@@ -651,6 +698,37 @@ mod tests {
         assert_eq!(devices.len(), 3);
         assert!(!devices.contains_key("viper receiver"));
         assert!(devices.contains_key("widow receiver"));
+    }
+
+    #[test]
+    fn v4_pro_exposes_basic_lighting_on_both_firmware_interfaces() {
+        let light = Lighting::for_pid(V4_PRO).unwrap();
+        let mut ep = HidEndpoint {
+            pid: V4_PRO,
+            interface: Some(3),
+            usage_page: 1,
+            usage: 0,
+            feature_len: 91,
+            path: String::new(),
+        };
+        for (page, usage) in [(1, 0), (12, 1)] {
+            ep.usage_page = page;
+            ep.usage = usage;
+            let device = light.device(V4_PRO, std::slice::from_ref(&ep));
+            assert!(device.brightness && device.effects.contains(&Effect::Static));
+            assert_eq!(
+                light
+                    .change_payload(&Change::Light(Effect::Static, [1, 2, 3]))
+                    .unwrap()[14..17],
+                [1, 2, 3]
+            );
+        }
+        assert!(lighting_endpoint(V4_PRO, &[ep.clone(), ep.clone()]).is_none());
+        ep.feature_len = 64;
+        assert!(lighting_endpoint(V4_PRO, std::slice::from_ref(&ep)).is_none());
+        ep.feature_len = 91;
+        ep.interface = Some(2);
+        assert!(lighting_endpoint(V4_PRO, &[ep]).is_none());
     }
 
     #[test]

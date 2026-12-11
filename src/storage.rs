@@ -120,9 +120,23 @@ pub struct Prefs {
     pub reduced: bool,
     pub continuous: bool,
     pub profiles: Vec<Preset>,
+    pub selected_setup: Option<String>,
     pub macros: Vec<MacroDefinition>,
 }
 impl Prefs {
+    pub fn setup(&self, name: &str) -> Option<&Preset> {
+        let mut matches = self
+            .profiles
+            .iter()
+            .filter(|p| p.device().is_none() && p.name == name);
+        let setup = matches.next()?;
+        matches.next().is_none().then_some(setup)
+    }
+
+    pub fn current_setup(&self) -> Option<&Preset> {
+        self.setup(self.selected_setup.as_deref()?)
+    }
+
     pub fn default_index(&self, key: &str) -> Option<usize> {
         self.profiles
             .iter()
@@ -156,6 +170,7 @@ impl Default for Prefs {
             continuous: true,
             reduced: false,
             profiles: vec![],
+            selected_setup: None,
             macros: vec![],
         }
     }

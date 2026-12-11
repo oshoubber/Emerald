@@ -4,6 +4,10 @@
 
 Emerald brings device controls, RGB lighting and shortcuts into one app. The goal is to make settings easy to find and interactions feel fluid, while using as little CPU and RAM as possible. Emerald is an independent project, and device support is still growing.
 
+**[Download the v0.2.0 public beta for Windows x64](https://github.com/oshoubber/Emerald/releases/tag/v0.2.0)** · [Check your device](docs/lighting-compatibility.md)
+
+Run the portable `Emerald.exe`. To update, exit Emerald from the tray and replace the old executable. Profiles and scenes are stored separately. If Synapse is installed, exit its tray app first. The optional **Pause Razer services** switch affects all Windows users until you restore it in Preferences.
+
 ![Emerald’s Devices section showing Basilisk V3 Pro sensitivity, polling rate and power controls over the Aurora background](docs/devices.png)
 
 ## 🧭 Inside the app
@@ -22,7 +26,7 @@ Select lighting zones on the desk or focus on one device. Combine different effe
 
 ### Profiles
 
-Save a profile for one device before or after applying changes. Combine device profiles into a named setup. Choose which settings to include, so a lighting profile can leave your mouse sensitivity and key assignments alone. Profiles are stored locally.
+Save changes to a device’s Default profile or create a named copy. Link one profile per device in a setup. Emerald restores the current setup at launch and picks up changes to linked profiles the next time it applies them.
 
 ### Macros
 
@@ -50,7 +54,7 @@ The redraw rate measures app rendering. Actual display refresh and resource use 
 
 ## 🖱️ Device support
 
-Emerald recognizes 283 product IDs from the [OpenRazer device list](https://github.com/openrazer/openrazer#device-support). Basic lighting is implemented for 36 keyboard product IDs with compatible backlight commands. Other recognized devices can appear with their model name and icon while their controls are still in development.
+Emerald recognizes 283 product IDs from the [OpenRazer device list](https://github.com/openrazer/openrazer#device-support). Emerald uses native Rust lighting controls for compatible keyboards, mice and mats. The [lighting compatibility table](docs/lighting-compatibility.md) lists the evidence and test status for each model and connection. Other recognized devices can appear with their model name and icon while their controls are still in development.
 
 These are the models available for testing on the development PC. Features vary by model and connection.
 
@@ -59,7 +63,7 @@ These are the models available for testing on the development PC. Features vary 
 | Mouse | Basilisk V3 Pro | DPI, polling, power, buttons, scroll wheel, lighting |
 | Keyboard | BlackWidow Elite | Key assignments, Gaming Mode, Snap Tap, per-key lighting |
 | Dock | Mouse Dock Pro | Dock lighting and wireless mouse detection |
-| Mouse mats | Firefly V2 · Goliathus Extended Chroma | Streamed effects on Firefly, basic onboard effects on Goliathus |
+| Mouse mats | Firefly V2 · Goliathus Extended Chroma | Per-zone effects on Firefly and single-zone effects on Goliathus |
 | Headset stand | Base Station Chroma | Base lighting |
 | Microphone | Seiren V3 Chroma | Gain, mute, filters, dial and tap controls, lighting |
 

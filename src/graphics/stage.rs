@@ -83,9 +83,8 @@ impl Stage {
             let resources = gl.create_vertex_array().and_then(|vao| {
                 RenderTarget::new(gl)
                     .map(|target| (vao, target))
-                    .map_err(|error| {
+                    .inspect_err(|_error| {
                         gl.delete_vertex_array(vao);
-                        error
                     })
             });
             let (vao, target) = match resources {
@@ -344,9 +343,8 @@ impl RenderTarget {
     unsafe fn new(gl: &glow::Context) -> Result<Self, String> {
         unsafe {
             let framebuffer = gl.create_framebuffer()?;
-            let texture = gl.create_texture().map_err(|error| {
+            let texture = gl.create_texture().inspect_err(|_error| {
                 gl.delete_framebuffer(framebuffer);
-                error
             })?;
             let max_side = gl
                 .get_parameter_i32(glow::MAX_TEXTURE_SIZE)

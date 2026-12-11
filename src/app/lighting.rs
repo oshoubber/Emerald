@@ -763,8 +763,8 @@ mod tests {
             ..device("mat", &[Effect::Wave])
         };
         let mut draft = Draft::default();
-        draft.accepted.push(Change::RainbowWave(75));
-        assert_eq!(source_change(&mat, &draft), Some(Change::TimedWave(50)));
+        draft.accepted.push(Change::RainbowWave(50));
+        assert_eq!(source_change(&mat, &draft), Some(Change::TimedWave(75)));
         draft.edit(Change::TimedWave(65));
         assert_eq!(source_change(&mat, &draft), Some(Change::TimedWave(65)));
     }

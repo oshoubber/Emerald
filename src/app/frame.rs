@@ -134,10 +134,8 @@ impl eframe::App for App {
                     self.fade(&mut content, now);
                     self.library(&mut content, body);
                 }
-                if !ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
-                    if !self.native_shell {
-                        edges(u, r);
-                    }
+                if !ctx.input(|i| i.viewport().maximized.unwrap_or(false)) && !self.native_shell {
+                    edges(u, r);
                 }
             });
         self.overlay_panel(ctx);

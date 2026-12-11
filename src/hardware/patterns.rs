@@ -1,5 +1,5 @@
-//! Color samples in physical layout space. Position and time are independent
-//! of report order and USB throughput.
+//! Color samples use physical layout coordinates or distance along an LED
+//! strip. Animation time is independent of USB throughput.
 use super::{ambient, audio::PlaybackMeter, rings, wave::rainbow};
 use crate::model::{Effect, Scene};
 use std::sync::Arc;
@@ -21,9 +21,11 @@ pub struct Frame {
     ambient: ambient::Grid,
 }
 
-impl From<f32> for Frame {
-    fn from(phase: f32) -> Self {
+#[cfg(test)]
+impl Frame {
+    pub(super) fn test_wave(pid: u16, phase: f32) -> Self {
         Self {
+            pid,
             effect: Effect::Wave,
             color: [0; 3],
             time: phase,
@@ -220,7 +222,12 @@ impl Frame {
         }
         match self.effect {
             Effect::Static => self.color, // Also the blank frame during display-off/idle.
-            Effect::Wave => rainbow(x as f32 / width as f32 - t),
+            Effect::Spectrum => rainbow(t / 8.),
+            Effect::Wave => {
+                let phase = super::wave::perimeter_phase(self.pid, led)
+                    .unwrap_or_else(|| x as f32 / width as f32);
+                rainbow(phase - t)
+            }
             Effect::Ripple => tint(self.color, self.rings.level(rings::point(self.pid, led, u))),
             Effect::Radiate => tint(
                 self.color,

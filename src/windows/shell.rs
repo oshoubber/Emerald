@@ -200,11 +200,9 @@ fn client_hit(point: POINT, window: WindowMetrics) -> Option<u32> {
             return Some(HTCLIENT);
         }
     }
-    if (17.0..57.0).contains(&y) {
-        if from_right > 13.0 && from_right <= 139.0 {
-            let maximize = from_right > 55.0 && from_right <= 97.0 && window.maximizable;
-            return Some(if maximize { HTMAXBUTTON } else { HTCLIENT });
-        }
+    if (17.0..57.0).contains(&y) && from_right > 13.0 && from_right <= 139.0 {
+        let maximize = from_right > 55.0 && from_right <= 97.0 && window.maximizable;
+        return Some(if maximize { HTMAXBUTTON } else { HTCLIENT });
     }
     if (18.0..56.0).contains(&y) && from_right > 158.0 && from_right <= 198.0 {
         return Some(HTCLIENT);

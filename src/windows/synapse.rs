@@ -29,6 +29,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 const EXIT_APPS: &str = "Razer apps can override Emerald’s device settings. Right-click the Razer icon in the Windows system tray and choose Exit All Apps.";
 
 const BACKGROUND_COMPONENTS: &[&str] = &[
+    "RGSUpdater.exe",
     "razer_elevation_service.exe",
     "RazerExperienceService.exe",
     "RazerCentralService.exe",

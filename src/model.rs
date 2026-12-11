@@ -31,6 +31,9 @@ impl Effect {
         Self::Radiate,
         Self::Ambient,
     ];
+    pub fn default_speed(self) -> u8 {
+        if self == Self::Wave { WAVE_DEFAULT } else { 50 }
+    }
     pub fn colored(self) -> bool {
         matches!(
             self,
@@ -208,6 +211,7 @@ impl Change {
         match self {
             Self::TimedWave(_) | Self::PacedEffect(..) | Self::Studio(_) => true,
             Self::Light(Effect::Reactive, _) if d.blackwidow() => false,
+            Self::Light(Effect::Spectrum, _) => crate::hardware::wave::single_zone(d),
             Self::Light(e, _) => Effect::EXTRA.contains(e),
             _ => false,
         }
@@ -225,7 +229,7 @@ impl Change {
 }
 
 pub const WAVE_BASE: u8 = 40;
-pub const WAVE_DEFAULT: u8 = 50;
+pub const WAVE_DEFAULT: u8 = 75;
 pub const WAVE_MIN: u8 = 20;
 pub fn wave_delay(percent: u8) -> u8 {
     let percent = u16::from(percent.clamp(WAVE_MIN, 100));

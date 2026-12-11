@@ -17,6 +17,10 @@ fn window_icon() -> egui::IconData {
         .expect("compiled Emerald icon")
 }
 fn main() -> eframe::Result {
+    // The elevated helper never opens the UI or starts device streams.
+    if let Some(pause) = windows::razer_services::helper_request() {
+        std::process::exit(windows::razer_services::change(pause));
+    }
     if std::env::args().any(|v| v == "--inspect") {
         match hardware::discover() {
             Ok(all) => {
@@ -66,6 +70,13 @@ fn main() -> eframe::Result {
         .with_resizable(true)
         .with_visible(!start_hidden)
         .with_icon(window_icon());
+    let viewport = if snapshot && std::env::var_os("EMERALD_OFFSCREEN").is_some() {
+        viewport
+            .with_active(false)
+            .with_position([-10000., -10000.])
+    } else {
+        viewport
+    };
     let mut tray = None;
     let result = eframe::run_native(
         "Emerald",
@@ -74,7 +85,7 @@ fn main() -> eframe::Result {
             // The transparent desktop window is composited by Windows.
             // Pace UI draws with the event timer instead of a second GL wait.
             vsync: false,
-            centered: true,
+            centered: !snapshot || std::env::var_os("EMERALD_OFFSCREEN").is_none(),
             ..Default::default()
         },
         Box::new(|cc| {

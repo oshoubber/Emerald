@@ -214,6 +214,7 @@ pub struct App {
     capture_sent: bool,
     preview_wave: Option<u16>,
     wave_launch: Option<crate::wave_launch::Launch>,
+    pending_setup: std::collections::BTreeSet<String>,
     stage: Option<Stage>,
     logo: TextureHandle,
     tx: Sender<Job>,
@@ -225,6 +226,7 @@ pub struct App {
     tab: Tab,
     prefs: Prefs,
     startup_enabled: std::io::Result<bool>,
+    razer_services: crate::windows::razer_services::Control,
     power_edit: LightingPower,
     glass_preview: Option<u16>,
     audio_poll_after: f64,
@@ -235,7 +237,7 @@ pub struct App {
     read_only: bool,
     busy: bool,
     writing: bool,
-    profile_capture: bool,
+    snapshot_mode: bool,
     setup_edit: Preset,
     applying: std::collections::BTreeSet<String>,
     last_scan: Option<f64>,
@@ -350,7 +352,12 @@ impl App {
             std::env::args()
                 .find(|a| matches!(a.as_str(), "--save-device-profile" | "--edit-setup"))
         });
-        let data = if profile_capture.is_some() {
+        let studio_capture = std::env::var_os("EMERALD_SNAPSHOT").is_some()
+            && std::env::args().any(|a| matches!(a.as_str(), "--studio" | "--studio-focus"));
+        let settings_capture = std::env::var_os("EMERALD_SNAPSHOT").is_some()
+            && std::env::args().any(|a| matches!(a.as_str(), "--settings" | "--preferences"));
+        let isolated_capture = profile_capture.is_some() || studio_capture || settings_capture;
+        let data = if isolated_capture {
             Ok(Prefs::default())
         } else {
             storage::load()
@@ -367,13 +374,26 @@ impl App {
         });
         // Rules survive restarts. Desktop-wide input interception requires a fresh opt-in.
         prefs.keyboard.enabled = false;
-        let (tx, rx) = if profile_capture.is_some() {
-            // Dialog screenshots have no hardware worker or persistent preferences.
+        let wave_launch = crate::wave_launch::Launch::requested();
+        let pending_setup = if wave_launch.is_none()
+            && std::env::var_os("EMERALD_SNAPSHOT").is_none()
+            && !std::env::args().any(|arg| arg.starts_with("--preview-wave="))
+        {
+            library::setup_keys(&prefs)
+        } else {
+            Default::default()
+        };
+        let (tx, rx) = if isolated_capture {
+            // Offline fixtures never start a hardware worker or persist preferences.
             (std::sync::mpsc::channel().0, std::sync::mpsc::channel().1)
         } else {
             let (tx, rx) = service::start(ctx.clone(), &prefs);
             crate::windows::tray::connect_service(tx.clone());
-            let _ = tx.send(Job::Scan(true));
+            let _ = tx.send(if pending_setup.is_empty() {
+                Job::Scan(true)
+            } else {
+                Job::DiscoverSetup
+            });
             (tx, rx)
         };
         let mut app = Self {
@@ -385,7 +405,8 @@ impl App {
             studio: Default::default(),
             capture: std::env::var_os("EMERALD_SNAPSHOT").map(Into::into),
             capture_sent: false,
-            wave_launch: crate::wave_launch::Launch::requested(),
+            wave_launch,
+            pending_setup,
             preview_wave: std::env::args()
                 .find_map(|s| u16::from_str_radix(s.strip_prefix("--preview-wave=")?, 16).ok()),
             stage,
@@ -403,14 +424,15 @@ impl App {
             tab: Tab::Light,
             prefs,
             startup_enabled: crate::windows::startup::enabled(),
+            razer_services: Default::default(),
             power_edit: LightingPower::default(),
             glass_preview: None,
             audio_poll_after: 0.,
             runtime: None,
             read_only,
-            busy: true,
+            busy: !(studio_capture || settings_capture),
             writing: false,
-            profile_capture: profile_capture.is_some(),
+            snapshot_mode: std::env::var_os("EMERALD_SNAPSHOT").is_some(),
             setup_edit: Default::default(),
             applying: Default::default(),
             last_scan: None,
@@ -435,7 +457,9 @@ impl App {
             phase: 0.,
             intro: 0.,
         };
-        if let Some(view) = profile_capture {
+        if studio_capture {
+            app.studio_snapshot(ctx);
+        } else if let Some(view) = profile_capture {
             app.profile_capture_dialog(view == "--edit-setup", ctx);
         }
         app
@@ -468,9 +492,12 @@ impl App {
         if self.busy {
             return;
         }
-        self.writing = matches!(&job, Job::Write(_));
-        if let Job::Write(tasks) = &job {
+        self.writing = matches!(&job, Job::Write(_) | Job::RestoreSetup(_));
+        if let Job::Write(tasks) | Job::RestoreSetup(tasks) = &job {
             self.applying = tasks.iter().map(|(device, _)| device.key.clone()).collect();
+            for (d, _) in tasks {
+                self.pending_setup.remove(&d.key);
+            }
             self.keyboard_apply_stopped = false;
         }
         self.busy = self.tx.send(job).is_ok();
@@ -546,7 +573,7 @@ impl App {
         }
     }
     fn save(&mut self, p: Prefs) -> bool {
-        if self.profile_capture {
+        if self.snapshot_mode {
             self.modal_error = "Screenshot previews cannot save preferences.".into();
             return false;
         }
@@ -563,6 +590,7 @@ impl App {
         true
     }
     fn events(&mut self, ctx: &Context, time: f64) {
+        let mut inventory_ready = false;
         while let Ok(e) = self.rx.try_recv() {
             match e {
                 Update::Power(key, status) => {
@@ -596,11 +624,12 @@ impl App {
                     }
                 }
                 Update::Devices(mut devs) => {
+                    inventory_ready = true;
                     self.last_scan = Some(time);
                     self.scan_err.clear();
                     if inventory::remember(&mut devs, &mut self.prefs)
                         && !self.read_only
-                        && self.capture.is_none()
+                        && !self.snapshot_mode
                         && let Err(err) = storage::save(&self.prefs)
                     {
                         self.alert = Some(("Could not remember mouse".into(), err));
@@ -700,6 +729,7 @@ impl App {
                         }
                     }
                     if !self.read_only
+                        && !self.snapshot_mode
                         && devs.iter().any(|d| {
                             !d.waiting
                                 && self.prefs.default_index(&d.key).is_none_or(|i| {
@@ -899,7 +929,13 @@ impl App {
                     self.last_scan = Some(time);
                     self.scan_err = e;
                 }
+                Update::SetupReady => {
+                    self.busy = false;
+                    let tasks = self.pending_tasks(false);
+                    self.send(Job::RestoreSetup(tasks));
+                }
                 Update::Done => {
+                    inventory_ready = true;
                     self.profile_apply = None;
                     self.busy = false;
                     self.writing = false;
@@ -960,6 +996,13 @@ impl App {
                 }
             }
         }
+        if inventory_ready
+            && !self.busy
+            && self.scan_err.is_empty()
+            && !self.pending_setup.is_empty()
+        {
+            self.resume_setup(false);
+        }
         self.update_keyboard(ctx);
         self.apply_key_assignments();
         if self.overlay.is_none() && self.lighting.results_waiting() {
@@ -993,6 +1036,7 @@ impl App {
         let info = matches!(self.overlay, Some(Overlay::Info(_)));
         if !self.busy
             && (self.wave_launch.is_some()
+                || (!self.pending_setup.is_empty() && time < 300.)
                 || (!crate::windows::tray::background()
                     && (self.overlay.is_none() || info)
                     && ctx.input(|i| i.focused)))

@@ -114,7 +114,15 @@ impl Frame {
             Effect::Static => b.color,
             Effect::Spectrum => b.cycle(t / 8.),
             Effect::Breathing => b.pulse(0.5 + 0.5 * (t * TAU / 3.).cos()),
-            Effect::Wave => b.cycle(pos().0 / width - t / 2.),
+            Effect::Wave => {
+                // On a strip the angle rotates the starting hue. The default
+                // width spans one complete rainbow, just like Quick effect.
+                let phase = crate::hardware::wave::perimeter_phase(self.pid, led).map_or_else(
+                    || pos().0 / width,
+                    |u| u / width - f32::from(b.angle) / 360.,
+                );
+                b.cycle(phase - t / 2.)
+            }
             Effect::Tidal => {
                 b.cycle((2. * pos().0 - 1.).abs() * 0.82 / width + (t * TAU / 8.).cos() * 0.62)
             }
@@ -357,6 +365,48 @@ mod tests {
         }
         let inputs = Inputs::new(Effect::Off, Some(&s));
         assert!(inputs.still && !inputs.display);
+    }
+
+    #[test]
+    fn perimeter_rainbow_matches_quick_effect_preview_and_studio_output() {
+        use crate::hardware::{BASILISK_WIRED, BASILISK_WIRELESS};
+        for (pid, kind, start, count) in [
+            (BASE_STATION, Kind::Dock, 0, 15),
+            (FIREFLY, Kind::Mat, 0, 19),
+            (DOCK, Kind::Dock, 0, 8),
+            (BASILISK_WIRED, Kind::Mouse, 2, 11),
+            (BASILISK_WIRELESS, Kind::Mouse, 2, 11),
+        ] {
+            let d = Device {
+                pid,
+                kind,
+                effects: vec![Effect::Wave],
+                ..Default::default()
+            };
+            let brush = Brush {
+                effect: Effect::Wave,
+                speed: 75,
+                ..Default::default()
+            };
+            assert_eq!(d.led_count(), start + count);
+            let scene = Scene {
+                name: String::new(),
+                leds: vec![brush; d.led_count()],
+            };
+            for seconds in [0., 0.37, 0.8, 1.5] {
+                let preview = scene.preview(&d, seconds);
+                let phase = seconds as f32 * 0.75;
+                let quick = Frame::test_wave(pid, phase);
+                let studio = Frame::test_studio(pid, scene.leds.clone(), 0., seconds as f32);
+                let colors: std::collections::BTreeSet<_> = preview[start..].iter().collect();
+                assert_eq!(colors.len(), count, "repeated perimeter hue on {pid:04x}");
+                for (i, &color) in preview.iter().enumerate().skip(start) {
+                    // Use a single column for every LED to catch projection regressions.
+                    assert_eq!(color, quick.rgb(0, 7, 0.6, i));
+                    assert_eq!(color, studio.rgb(0, 7, 0.6, i));
+                }
+            }
+        }
     }
 
     #[test]

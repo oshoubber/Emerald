@@ -11,9 +11,42 @@ fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let source = out.join("emerald.rc");
     let res = out.join("emerald.res");
+    let version = env!("CARGO_PKG_VERSION");
+    let numeric = format!(
+        "{},{},{},0",
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        env!("CARGO_PKG_VERSION_MINOR"),
+        env!("CARGO_PKG_VERSION_PATCH"),
+    );
     fs::write(
         &source,
-        format!("1 ICON \"{}\"", icon.to_string_lossy().replace('\\', "/")),
+        format!(
+            r#"1 ICON "{}"
+1 VERSIONINFO
+FILEVERSION {numeric}
+PRODUCTVERSION {numeric}
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "Emerald"
+            VALUE "FileVersion", "{version}"
+            VALUE "OriginalFilename", "Emerald.exe"
+            VALUE "ProductName", "Emerald"
+            VALUE "ProductVersion", "{version}"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
+"#,
+            icon.to_string_lossy().replace('\\', "/")
+        ),
     )
     .unwrap();
     let kits = PathBuf::from(env::var_os("ProgramFiles(x86)").unwrap()).join("Windows Kits/10/bin");

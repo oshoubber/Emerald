@@ -16,8 +16,7 @@ pub(in crate::hardware) fn supported(d: &Device) -> bool {
     ) && d.effects.contains(&Effect::Wave)
 }
 
-fn row(dock: bool, frame: impl Into<Frame>) -> Reply {
-    let frame = frame.into();
+fn row(dock: bool, frame: Frame) -> Reply {
     let (tx, xs, width, size) = if dock {
         (DOCK_TX, &DOCK_X[..], 3, 5 + DOCK_X.len() * 3)
     } else {
@@ -27,7 +26,13 @@ fn row(dock: bool, frame: impl Into<Frame>) -> Reply {
     // 0..last inclusive. The dock uses the exact length; the mouse is padded.
     let mut args = [0; 0x47];
     args[4] = (xs.len() - 1) as u8;
-    for (led, (rgb, &col)) in args[5..].chunks_exact_mut(3).zip(xs).enumerate() {
+    for (led, (rgb, &col)) in args[5..]
+        .as_chunks_mut::<3>()
+        .0
+        .iter_mut()
+        .zip(xs)
+        .enumerate()
+    {
         rgb.copy_from_slice(&frame.rgb(col as usize, width, 0.6, led));
     }
     razer_payload(tx, 15, 3, &args[..size])
@@ -318,7 +323,8 @@ mod tests {
     #[test]
     fn temporary_rows_route_to_correct_target_and_match_synapse_layout() {
         for (dock, tx, cols, size) in [(true, 0xff, 8, 29), (false, 0x1f, 13, 71)] {
-            let bytes = row(dock, 0.);
+            let pid = if dock { DOCK } else { WIRELESS };
+            let bytes = row(dock, Frame::test_wave(pid, 0.));
             assert_eq!(bytes[1], tx);
             assert_eq!(&bytes[5..13], &[size, 15, 3, 0, 0, 0, 0, cols - 1]);
             assert!(
@@ -327,11 +333,20 @@ mod tests {
                     .all(|&b| b == 0)
             );
             assert_eq!(bytes[88], bytes[2..88].iter().fold(0, |a, b| a ^ b));
-            assert_ne!(bytes, row(dock, 0.5));
+            assert_ne!(bytes, row(dock, Frame::test_wave(pid, 0.5)));
+            let start = if dock { 0 } else { 2 };
+            let n = usize::from(cols) - start;
+            for i in 0..n {
+                let offset = 13 + 3 * (i + start);
+                assert_eq!(
+                    bytes[offset..offset + 3],
+                    crate::hardware::wave::rainbow(i as f32 / n as f32)
+                );
+            }
         }
-        let mouse = row(false, 0.);
+        let mouse = row(false, Frame::test_wave(WIRELESS, 0.));
         assert_eq!(mouse[13..16], mouse[16..19]); // center
-        assert_eq!(mouse[19..22], row(true, 0.)[13..16]); // left edge
+        assert_eq!(mouse[19..22], row(true, Frame::test_wave(DOCK, 0.))[13..16]);
         assert!(!supported(&basilisk(0x9999, DIRECT_RATES)));
     }
 

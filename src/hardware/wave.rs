@@ -13,6 +13,26 @@ use crate::model::{Device, Effect, Reading, WAVE_BASE};
 type Packet = [u8; 90];
 use super::patterns::Frame;
 
+// Only quick Wave on these two models can bypass continuous matrix writes.
+// Studio needs software frames even when one of its brushes is Wave.
+pub fn onboard_wave(d: &Device, change: &crate::model::Change) -> bool {
+    matches!(
+        change,
+        crate::model::Change::TimedWave(crate::model::WAVE_MIN..=100)
+    ) && matches!(d.pid, KEYBOARD | BASE_STATION)
+        && supported(d)
+}
+
+fn onboard_packet(light: &Lighting, speed: Option<u8>) -> Result<Packet, String> {
+    let delay = match speed {
+        Some(rate @ crate::model::WAVE_MIN..=100) => crate::model::wave_delay(rate),
+        Some(_) => return Err("Unsupported Wave speed".into()),
+        None => 0,
+    };
+    let (mode, direction) = if speed.is_some() { (4, 1) } else { (0, 0) };
+    Ok(light.payload(MATRIX_EFFECT, &[0, light.zone, mode, direction, delay, 0]))
+}
+
 pub fn supported(d: &Device) -> bool {
     d.pid != super::GOLIATHUS
         && d.effects.contains(&Effect::Wave)
@@ -21,13 +41,17 @@ pub fn supported(d: &Device) -> bool {
                 && Lighting::for_pid(d.pid).is_some_and(|l| l.kind == d.kind)))
 }
 
+pub fn single_zone(d: &Device) -> bool {
+    d.pid == super::GOLIATHUS && d.kind == crate::model::Kind::Mat
+}
+
 pub fn adjustable(d: &Device, effect: Effect) -> bool {
     d.effects.contains(&effect)
         && !matches!(
             effect,
             Effect::Off | Effect::Static | Effect::Ambient | Effect::AudioMeter | Effect::Wave
         )
-        && (supported(d) || (d.pid == super::GOLIATHUS && d.kind == crate::model::Kind::Mat))
+        && (supported(d) || single_zone(d))
 }
 
 pub fn add_effects(d: &mut Device) {
@@ -74,6 +98,8 @@ impl Stream {
         });
         let restore = restore_packet(d.pid, &light, reply.as_deref().unwrap_or_default());
         Ok(Self(Transport::Matrix(Matrix {
+            reconnect: (d.pid == KEYBOARD).then(|| (endpoint.clone(), handle.usb_serial())),
+            resync: false,
             handle,
             light,
             layout,
@@ -90,20 +116,47 @@ impl Stream {
         }
     }
 
+    pub fn set_onboard_wave(&mut self, speed: Option<u8>) -> Result<(), String> {
+        let Transport::Matrix(m) = &mut self.0 else {
+            return Err("Onboard Wave unavailable".into());
+        };
+        let packet = onboard_packet(&m.light, speed)?;
+        m.handle.exchange_razer(0, packet)?;
+        m.started = true;
+        Ok(())
+    }
+
     pub fn draw(&mut self, frame: Frame) -> Result<bool, String> {
         match &mut self.0 {
             Transport::Mouse(m) => m.draw(frame),
             Transport::Matrix(m) => {
-                let first = !m.started;
+                let first = !m.started || m.resync;
                 let mut buffer = [[0; 90]; KEYBOARD_ROWS + 1];
                 let count = m.layout.frame(&m.light, frame, first, &mut buffer);
                 // Partial writes can enter custom mode before a later report fails.
                 m.started = true;
                 m.handle
                     .wave_frame(m.layout.report_id(), &buffer[..count], first)
-                    .map(|()| true)
+                    .map(|()| {
+                        m.resync = false;
+                        true
+                    })
             }
         }
+    }
+
+    pub fn reopen_keyboard(&mut self) -> Result<(), String> {
+        let Transport::Matrix(m) = &mut self.0 else {
+            return Err("Unavailable keyboard stream".into());
+        };
+        let (ep, serial) = m.reconnect.as_ref().ok_or("Unavailable keyboard stream")?;
+        let handle = HidHandle::open(ep)?;
+        if serial.is_some() && handle.usb_serial() != *serial {
+            return Err("Keyboard identity changed".into());
+        }
+        m.handle = handle;
+        m.resync = true;
+        Ok(())
     }
 
     pub fn yield_to_synapse(&mut self) {
@@ -121,6 +174,8 @@ impl Stream {
 }
 
 struct Matrix {
+    reconnect: Option<(super::HidEndpoint, Option<[u8; 22]>)>,
+    resync: bool,
     handle: HidHandle,
     light: Lighting,
     layout: Layout,
@@ -170,11 +225,27 @@ fn restore_packet(pid: u16, light: &Lighting, reply: &[u8]) -> Packet {
     light.payload(MATRIX_EFFECT, &p[8..8 + p[5] as usize])
 }
 
-// Horizontal cell by LED index in the Synapse 4 layouts. Several LEDs share an
-// x coordinate on a vertical edge. A flat gradient in wire order would rotate.
+// Horizontal cells for planar effects. Rainbow Wave follows the LED strip
+// instead, so lights on a vertical edge can have distinct hues.
 const MAT_X: &[u8] = &[3, 2, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 6, 6, 6, 6, 5, 4];
 const STAND_X: &[u8] = &[0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 6, 6, 6, 6];
 const MIC_X: &[u8] = &[6, 4, 2, 0, 10, 8, 0, 3, 6, 9];
+
+// These strips are wired consecutively around the housing. Divide by N,
+// not N-1, so the wrap from the last LED to the first is one normal step.
+// Wheel and logo are separate from the Basilisk's underglow.
+pub(super) fn perimeter_phase(pid: u16, led: usize) -> Option<f32> {
+    let (first, end) = match pid {
+        FIREFLY => (0, MAT_X.len()),
+        BASE_STATION => (0, STAND_X.len()),
+        super::DOCK => (0, mouse::DOCK_X.len()),
+        super::BASILISK_WIRED | super::BASILISK_WIRELESS => (2, mouse::MOUSE_X.len()),
+        _ => return None,
+    };
+    (first..end)
+        .contains(&led)
+        .then(|| (led - first) as f32 / (end - first) as f32)
+}
 
 fn strip(pid: u16) -> Option<(&'static [u8], usize)> {
     match pid {
@@ -251,11 +322,10 @@ impl Layout {
     fn frame(
         &self,
         light: &Lighting,
-        frame: impl Into<Frame>,
+        frame: Frame,
         first: bool,
         out: &mut [Packet; KEYBOARD_ROWS + 1],
     ) -> usize {
-        let frame = frame.into();
         if self.width == 1 {
             let [r, g, b] = frame.rgb(0, 1, 0.5, 0);
             out[0] = light.payload(MATRIX_EFFECT, &[0, light.zone, 1, 0, 0, 1, r, g, b]);
@@ -331,6 +401,82 @@ mod tests {
     use crate::hardware::hid::volatile_frame;
 
     #[test]
+    fn onboard_routing_is_scoped_to_quick_wave_on_verified_models() {
+        use crate::model::Change;
+        for pid in [KEYBOARD, BASE_STATION, FIREFLY, SEIREN] {
+            let mut d = Device {
+                pid,
+                kind: Lighting::for_pid(pid).unwrap().kind,
+                effects: vec![Effect::Wave],
+                ..Default::default()
+            };
+            assert_eq!(
+                onboard_wave(&d, &Change::TimedWave(75)),
+                matches!(pid, KEYBOARD | BASE_STATION)
+            );
+            assert!(!onboard_wave(&d, &Change::TimedWave(0)));
+            assert!(!onboard_wave(&d, &Change::Light(Effect::Spectrum, [0; 3])));
+            d.effects.clear();
+            assert!(!onboard_wave(&d, &Change::TimedWave(75)));
+        }
+    }
+
+    #[test]
+    fn onboard_wave_uses_only_volatile_effect_commands() {
+        for (pid, zone) in [(KEYBOARD, 5), (BASE_STATION, 0)] {
+            let light = Lighting::for_pid(pid).unwrap();
+            let wave = onboard_packet(&light, Some(75)).unwrap();
+            assert_eq!(&wave[5..14], &[6, 0x0f, 2, 0, zone, 4, 1, 53, 0]);
+            let off = onboard_packet(&light, None).unwrap();
+            assert_eq!(&off[5..14], &[6, 0x0f, 2, 0, zone, 0, 0, 0, 0]);
+            assert!(onboard_packet(&light, Some(0)).is_err());
+            assert!(onboard_packet(&light, Some(101)).is_err());
+        }
+    }
+
+    #[test]
+    fn extended_mat_cycles_the_full_spectrum_at_default_speed() {
+        use crate::hardware::patterns::Animator;
+        use crate::model::{Change, Kind};
+        let pid = super::super::GOLIATHUS;
+        let mat = Device {
+            pid,
+            kind: Kind::Mat,
+            effects: vec![Effect::Spectrum, Effect::Static],
+            ..Default::default()
+        };
+        let effect = Change::Light(Effect::Spectrum, [0; 3]);
+        assert!(effect.streamed(&mat) && crate::service::valid(&mat, &effect));
+        assert!(!Change::Light(Effect::Static, [0; 3]).streamed(&mat));
+        let mut animator = Animator::new(Effect::Spectrum, [0; 3], pid, None).unwrap();
+        let layout = Layout::new(pid).unwrap();
+        let light = Lighting::for_pid(pid).unwrap();
+        let mut packets = [[0; 90]; KEYBOARD_ROWS + 1];
+        let mut colors = std::collections::BTreeSet::new();
+        for tick in 0..200 {
+            let frame = animator.sample(tick as f64 / 25., 0.).unwrap();
+            assert_eq!(layout.frame(&light, frame, tick == 0, &mut packets), 1);
+            assert!(volatile_frame(&packets[0], false));
+            colors.insert(<[u8; 3]>::try_from(&packets[0][14..17]).unwrap());
+        }
+        assert_eq!(colors.len(), 200);
+        for rgb in [
+            [255, 0, 0],
+            [0, 255, 0],
+            [0, 0, 255],
+            [255, 255, 0],
+            [0, 255, 255],
+            [255, 0, 255],
+        ] {
+            assert!(
+                colors
+                    .iter()
+                    .any(|c| c.iter().zip(rgb).all(|(&a, b)| a.abs_diff(b) <= 3))
+            );
+        }
+    }
+
+    #[test]
     fn frames_are_volatile_and_match_the_wire_dimensions() {
         for (pid, tx, rows, cols) in [
             (KEYBOARD, 0x1f, 6, 22),
@@ -342,7 +488,7 @@ mod tests {
             let layout = Layout::new(pid).unwrap();
             let mut packets = [[0; 90]; KEYBOARD_ROWS + 1];
             for first in [true, false] {
-                let n = layout.frame(&light, 0., first, &mut packets);
+                let n = layout.frame(&light, Frame::test_wave(pid, 0.), first, &mut packets);
                 assert_eq!(n, rows + usize::from(first || pid != SEIREN));
                 let mut row = 0;
                 for (i, p) in packets[..n].iter().enumerate() {
@@ -430,20 +576,32 @@ mod tests {
     }
 
     #[test]
-    fn wave_moves_right_and_wraps() {
+    fn wave_advances_one_led_and_wraps_around_the_strip() {
         assert_eq!(rainbow(0.), [255, 0, 0]);
         assert_eq!(rainbow(-1. / 3.), [0, 0, 255]);
         assert_eq!(rainbow(-2. / 3.), [0, 255, 0]);
         assert_eq!(rainbow(-1.), rainbow(0.));
-        let light = Lighting::for_pid(FIREFLY).unwrap();
-        let layout = Layout::new(FIREFLY).unwrap();
-        let mut packets = [[0; 90]; KEYBOARD_ROWS + 1];
-        layout.frame(&light, 0., false, &mut packets);
-        let initial = packets[0];
-        layout.frame(&light, 1. / 7., false, &mut packets);
-        // LED 6 is on the left edge. LED 7 is one column to its right.
-        assert_eq!(initial[31..34], packets[0][34..37]);
-        assert_ne!(initial[31..34], packets[0][31..34]);
+        for (pid, count) in [(FIREFLY, 19), (BASE_STATION, 15)] {
+            let light = Lighting::for_pid(pid).unwrap();
+            let layout = Layout::new(pid).unwrap();
+            let mut packets = [[0; 90]; KEYBOARD_ROWS + 1];
+            layout.frame(&light, Frame::test_wave(pid, 0.), false, &mut packets);
+            let initial = packets[0];
+            layout.frame(
+                &light,
+                Frame::test_wave(pid, 1. / count as f32),
+                false,
+                &mut packets,
+            );
+            for led in 0..count {
+                let from = 13 + led * 3;
+                let to = 13 + ((led + 1) % count) * 3;
+                assert_eq!(initial[from..from + 3], rainbow(led as f32 / count as f32));
+                for channel in 0..3 {
+                    assert!(initial[from + channel].abs_diff(packets[0][to + channel]) <= 1);
+                }
+            }
+        }
     }
 
     #[test]
@@ -453,11 +611,16 @@ mod tests {
         let p = restore_packet(KEYBOARD, &light, &previous);
         assert_eq!(&p[8..17], &[0, 5, 1, 0, 0, 1, 20, 30, 40]);
         let unknown = restore_packet(FIREFLY, &Lighting::for_pid(FIREFLY).unwrap(), &[]);
-        assert_eq!(&unknown[8..14], &[0, 0, 4, 1, 80, 0]);
+        assert_eq!(&unknown[8..14], &[0, 0, 4, 1, 53, 0]);
         let mat = Lighting::for_pid(super::super::GOLIATHUS).unwrap();
         let layout = Layout::new(super::super::GOLIATHUS).unwrap();
         let mut packets = [[0; 90]; KEYBOARD_ROWS + 1];
-        let count = layout.frame(&mat, 0., true, &mut packets);
+        let count = layout.frame(
+            &mat,
+            Frame::test_wave(super::super::GOLIATHUS, 0.),
+            true,
+            &mut packets,
+        );
         assert_eq!(count, 1);
         assert!(volatile_frame(&packets[0], false));
         assert_eq!(&packets[0][8..17], &[0, 0, 1, 0, 0, 1, 255, 0, 0]);

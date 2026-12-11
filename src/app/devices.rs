@@ -168,10 +168,6 @@ impl App {
         if d.basilisk() && self.tab == Tab::Mouse {
             layout.inspector.max.y += 54. * layout.height;
         }
-        if d.blackwidow() && self.tab == Tab::Customize {
-            // Keep the first pair and Add pair in view at standard window sizes.
-            layout.inspector.max.y += 43. * layout.height;
-        }
         if !tabs.is_empty() && self.tab == Tab::Light {
             let state = draft.value();
             let extra = state.studio.is_some()
@@ -215,7 +211,17 @@ impl App {
                 80.,
                 height,
             );
-            let new = at(save.left() - 122., save.top(), 114., height);
+            let changed = draft.profile_changed(&d, &self.prefs, None);
+            let new = at(
+                if changed {
+                    save.left() - 122.
+                } else {
+                    save.right() - 114.
+                },
+                save.top(),
+                114.,
+                height,
+            );
             self.profile_saved_notice(&detail, &d.key, new, layout.inspector.left());
             if action(
                 &detail,
@@ -226,13 +232,15 @@ impl App {
             ) {
                 self.open_device_profile(&d, &draft, detail.ctx());
             }
-            if action(
-                &detail,
-                save,
-                "Save",
-                false,
-                !self.read_only && !self.writing,
-            ) {
+            if changed
+                && action(
+                    &detail,
+                    save,
+                    "Save",
+                    false,
+                    !self.read_only && !self.writing,
+                )
+            {
                 self.save_default(&d, &draft, detail.ctx());
             }
         }
@@ -682,7 +690,7 @@ impl App {
             Tab::Mouse if !tabs.is_empty() => self.performance(&contents, layout, d, draft),
             Tab::Audio | Tab::Controls if d.seiren() => self.microphone(&contents, layout, draft),
             Tab::Light | Tab::Keys if !tabs.is_empty() => {
-                self.lighting(&mut contents, layout, d, draft)
+                self.lighting(&contents, layout, d, draft)
             }
             _ => {
                 let y = r.top() + 132. * h;
@@ -1226,7 +1234,7 @@ impl App {
             }
             divider(p, speed_row);
             let y = speed_row.center().y - 18. * s;
-            let mut rate = u16::from(state.effect_speed.unwrap_or(WAVE_DEFAULT));
+            let mut rate = u16::from(state.effect_speed.unwrap_or(e.default_speed()));
             title(
                 p,
                 speed_row.left(),
@@ -1258,10 +1266,10 @@ impl App {
                 &mut rate,
                 20..=100,
                 5,
-                Some(WAVE_DEFAULT.into()),
+                Some(e.default_speed().into()),
             ) {
                 let rgb = state.light.unwrap().1;
-                draft.edit(if rate == 50 {
+                draft.edit(if rate == u16::from(e.default_speed()) {
                     Change::Light(e, rgb)
                 } else {
                     Change::PacedEffect(e, rgb, rate as u8)
@@ -1688,8 +1696,7 @@ fn wave_slider(u: &Ui, bar: Rect, rate: &mut u16, delay: Option<u8>, s: f32, leg
         bar,
         key,
         rate,
-        // Keep a previously saved 20% accessible. New edits start at half
-        // the default speed and end at twice the default speed.
+        // Keep a previously saved 20% accessible.
         min..=100,
         5,
         Some(WAVE_DEFAULT.into()),

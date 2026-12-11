@@ -30,6 +30,65 @@ struct ProfilePlan {
     unsupported: usize,
 }
 
+impl ProfilePlan {
+    fn build(profile: &Preset, prefs: &Prefs, devices: &[Device]) -> Self {
+        let mut plan = ProfilePlan {
+            tasks: vec![],
+            offline: 0,
+            missing: 0,
+            unsupported: 0,
+        };
+        for (key, changes) in profile.targets(&prefs.profiles) {
+            let Some(changes) = changes else {
+                plan.missing += 1;
+                continue;
+            };
+            let Some(device) = devices
+                .iter()
+                .find(|device| device.key == key && !device.waiting)
+            else {
+                plan.offline += 1;
+                continue;
+            };
+            let mut supported = vec![];
+            for change in changes {
+                if let Some(op) = compatible_setting(device, change) {
+                    service::set(&mut supported, op.into_owned());
+                } else {
+                    plan.unsupported += 1;
+                }
+            }
+            if !supported.is_empty() {
+                plan.tasks.push((device.clone(), supported));
+            }
+        }
+        plan
+    }
+
+    fn keep_pending(
+        &mut self,
+        pending: &mut std::collections::BTreeSet<String>,
+        devices: &[Device],
+    ) {
+        // Only apply once per launch, even when a sleeping mouse wakes later.
+        self.tasks
+            .retain(|(device, _)| pending.contains(&device.key));
+        pending.retain(|key| !devices.iter().any(|d| &d.key == key && !d.waiting));
+    }
+
+    // Automatic restoration can load key assignments and Snap Tap pairs, but
+    // it must never start a system-wide keyboard hook without a session opt-in.
+    fn respect_keyboard_session(&mut self, enabled: bool) {
+        for (_, settings) in &mut self.tasks {
+            for change in settings {
+                if let Change::Keyboard(cfg) = change {
+                    cfg.enabled &= enabled;
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn unique_target<'a>(
     names: impl Iterator<Item = &'a str>,
     wanted: &str,
@@ -37,6 +96,18 @@ pub(super) fn unique_target<'a>(
     let mut matches = names.enumerate().filter(|(_, name)| *name == wanted);
     let index = matches.next()?.0;
     matches.next().is_none().then_some(index)
+}
+
+pub(super) fn setup_keys(prefs: &Prefs) -> std::collections::BTreeSet<String> {
+    let Some(setup) = prefs.current_setup() else {
+        return Default::default();
+    };
+    setup
+        .assignments
+        .keys()
+        .chain(setup.links.keys())
+        .cloned()
+        .collect()
 }
 
 impl App {
@@ -85,6 +156,7 @@ impl App {
                         ));
                         continue;
                     };
+                    let setup = self.prefs.profiles[index].device().is_none();
                     let plan = self.plan_profile(&self.prefs.profiles[index]);
                     if plan.missing > 0 {
                         self.alert = Some((
@@ -96,6 +168,8 @@ impl App {
                             "Profile unavailable".into(),
                             format!("No connected device supports the settings in “{name}”."),
                         ));
+                    } else if setup {
+                        self.apply_setup_plan(&name, plan, false);
                     } else {
                         self.send(Job::Write(plan.tasks));
                     }
@@ -223,18 +297,21 @@ impl App {
                     if let Some(open) = library_row(
                         u,
                         row,
-                        MACRO_COLOR,
-                        &entry.name,
-                        &entry.sequence,
-                        Some(if entry.trigger.trim().is_empty() {
-                            "Assign to key"
-                        } else {
-                            &entry.trigger
-                        }),
-                        "Edit",
-                        editable,
-                        editable,
-                        "Delete macro",
+                        LibraryRow {
+                            accent: MACRO_COLOR,
+                            name: &entry.name,
+                            details: &entry.sequence,
+                            trigger: Some(if entry.trigger.trim().is_empty() {
+                                "Assign to key"
+                            } else {
+                                &entry.trigger
+                            }),
+                            open_label: "Edit",
+                            can_open: editable,
+                            can_delete: editable,
+                            delete_label: "Delete macro",
+                            setup_details: None,
+                        },
                     ) {
                         selected = Some(if open {
                             RowAction::Open(index)
@@ -346,38 +423,68 @@ impl App {
     }
 
     fn plan_profile(&self, profile: &Preset) -> ProfilePlan {
-        let mut plan = ProfilePlan {
-            tasks: vec![],
-            offline: 0,
-            missing: 0,
-            unsupported: 0,
-        };
-        for (key, changes) in profile.targets(&self.prefs.profiles) {
-            let Some(changes) = changes else {
-                plan.missing += 1;
-                continue;
-            };
-            let Some(device) = self
-                .devices
-                .iter()
-                .find(|device| device.key == key && !device.waiting)
-            else {
-                plan.offline += 1;
-                continue;
-            };
-            let mut supported = vec![];
-            for change in changes {
-                if let Some(op) = compatible_setting(device, change) {
-                    service::set(&mut supported, op.into_owned());
-                } else {
-                    plan.unsupported += 1;
-                }
-            }
-            if !supported.is_empty() {
-                plan.tasks.push((device.clone(), supported));
+        ProfilePlan::build(profile, &self.prefs, &self.devices)
+    }
+    fn select_setup(&mut self, name: Option<&str>) -> bool {
+        if self.prefs.selected_setup.as_deref() != name {
+            let mut prefs = self.prefs.clone();
+            prefs.selected_setup = name.map(str::to_owned);
+            if !self.save(prefs) {
+                self.alert = Some((
+                    "Could not save setup selection".into(),
+                    self.modal_error.clone(),
+                ));
+                return false;
             }
         }
-        plan
+        self.pending_setup = setup_keys(&self.prefs);
+        true
+    }
+
+    pub(super) fn resume_setup(&mut self, interactive: bool) {
+        let tasks = self.pending_tasks(interactive);
+        if !tasks.is_empty() {
+            self.send(Job::Write(tasks));
+        }
+    }
+
+    pub(super) fn pending_tasks(&mut self, interactive: bool) -> Vec<service::Task> {
+        let Some(setup) = self.prefs.current_setup() else {
+            self.pending_setup.clear();
+            return vec![];
+        };
+        let mut plan = self.plan_profile(setup);
+        if plan.missing > 0 {
+            self.pending_setup.clear();
+            self.alert = Some((
+                "Setup unavailable".into(),
+                format!("Edit “{}” to replace a missing device profile.", setup.name),
+            ));
+            return vec![];
+        }
+        plan.keep_pending(&mut self.pending_setup, &self.devices);
+        if !interactive {
+            plan.respect_keyboard_session(self.prefs.keyboard.enabled);
+        }
+        plan.tasks
+    }
+
+    fn apply_setup_plan(&mut self, name: &str, plan: ProfilePlan, show_results: bool) -> bool {
+        if self.busy
+            || plan.missing != 0
+            || plan.tasks.is_empty()
+            || self.prefs.setup(name).is_none()
+        {
+            return false;
+        }
+        if !self.read_only && !self.select_setup(Some(name)) {
+            return false;
+        }
+        self.send(Job::Write(plan.tasks));
+        if self.writing && show_results {
+            self.group_log = Some(Vec::new());
+        }
+        self.writing
     }
 
     fn apply_profile_modal(&mut self, u: &mut Ui, r: Rect, profile: &Preset) {
@@ -454,9 +561,7 @@ impl App {
             true,
             enabled,
         ) {
-            self.send(Job::Write(plan.tasks));
-            if self.writing {
-                self.group_log = Some(Vec::new());
+            if self.apply_setup_plan(&profile.name, plan, true) {
                 self.closing = true;
             } else {
                 self.modal_error =
@@ -502,8 +607,15 @@ impl App {
             !self.read_only && used_by.is_empty(),
         ) {
             let mut prefs = self.prefs.clone();
+            if profile.device().is_none() && prefs.selected_setup.as_deref() == Some(&profile.name)
+            {
+                prefs.selected_setup = None;
+            }
             prefs.profiles.remove(index);
             if self.save(prefs) {
+                if self.prefs.selected_setup.is_none() {
+                    self.pending_setup.clear();
+                }
                 self.closing = true;
             }
         }
@@ -668,9 +780,8 @@ fn change_text(change: &Change) -> String {
         Change::Audio(setting) => setting.describe(),
         Change::Mic(setting) => setting.describe(),
         Change::Keys(_) => "Full keyboard lighting map".into(),
-        Change::RainbowWave(speed) => format!("Rainbow Wave · {speed}% speed"),
+        Change::RainbowWave(speed) | Change::TimedWave(speed) => format!("Rainbow Wave · {speed}%"),
         Change::PacedEffect(e, _, speed) => format!("{} · {speed}%", effect_name(*e)),
-        Change::TimedWave(speed) => format!("Rainbow Wave · {speed}% · Emerald running"),
         Change::Light(Effect::Ambient, _) => "Ambient Awareness · samples primary display".into(),
         Change::Light(Effect::Ripple, color) => format!("Ripple {} · Windows input", hex(*color)),
         Change::Light(effect, color) if effect.colored() => {
@@ -789,18 +900,30 @@ fn empty_state(p: &Painter, center: Pos2, symbol: u32, accent: C, heading: &str,
     );
 }
 
-fn library_row(
-    u: &Ui,
-    r: Rect,
+struct LibraryRow<'a> {
     accent: C,
-    name: &str,
-    details: &str,
-    trigger: Option<&str>,
-    open_label: &str,
+    name: &'a str,
+    details: &'a str,
+    trigger: Option<&'a str>,
+    open_label: &'a str,
     can_open: bool,
     can_delete: bool,
-    delete_label: &str,
-) -> Option<bool> {
+    delete_label: &'a str,
+    setup_details: Option<&'a mut bool>,
+}
+
+fn library_row(u: &Ui, r: Rect, row: LibraryRow<'_>) -> Option<bool> {
+    let LibraryRow {
+        accent,
+        name,
+        details,
+        trigger,
+        open_label,
+        can_open,
+        can_delete,
+        delete_label,
+        setup_details,
+    } = row;
     let p = u.painter();
     let over = anim(u, u.id().with("library row"), u.rect_contains_pointer(r));
     glass(p, r, 13., 0., over * 0.8, c(0x1c2932));
@@ -811,6 +934,11 @@ fn library_row(
     let remove = at(r.right() - 44., y - 18., 35., 36.);
     let open = at(remove.left() - 102., y - 18., 96., 36.);
     let mut text_right = open.left() - 14.;
+    if let Some(clicked) = setup_details {
+        let details = at(open.left() - 40., y - 18., 34., 36.);
+        *clicked = icon(u, details, "Setup details", 0xe946);
+        text_right = details.left() - 8.;
+    }
     if let Some(trigger) = trigger {
         let f = bold(12.);
         let trigger = shortened(p, trigger, 111., f.clone());
@@ -937,4 +1065,79 @@ fn confirm_delete(u: &Ui, r: Rect, title_text: &str, message: &str, enabled: boo
         if enabled { c(0xffc7ca) } else { MUTED },
     );
     clicked
+}
+
+#[test]
+fn automatic_setup_keeps_saved_rules_without_arming_input() {
+    let saved = crate::keyboard::Config {
+        enabled: true,
+        snap_enabled: true,
+        snap_pairs: vec![[65, 68]],
+        ..Default::default()
+    };
+    let mut plan = ProfilePlan {
+        tasks: vec![(
+            Device::default(),
+            vec![Change::TimedWave(75), Change::Keyboard(saved.clone())],
+        )],
+        missing: 0,
+        offline: 0,
+        unsupported: 0,
+    };
+    plan.respect_keyboard_session(true);
+    assert_eq!(plan.tasks[0].1[1], Change::Keyboard(saved.clone()));
+    plan.respect_keyboard_session(false);
+    let expected = crate::keyboard::Config {
+        enabled: false,
+        ..saved
+    };
+    assert_eq!(
+        plan.tasks[0].1,
+        [Change::TimedWave(75), Change::Keyboard(expected)]
+    );
+}
+
+#[test]
+fn launch_restores_only_the_selected_setup_once_per_ready_device() {
+    let mut prefs: Prefs = serde_json::from_str(
+        r#"{"profiles":[
+        {"name":"Rainbow Wave","assignments":{"k":[{"Brightness":80}],"m":[{"Brightness":150}]}},
+        {"name":"Other","assignments":{"k":[{"Brightness":10}]}}
+    ]}"#,
+    )
+    .unwrap();
+    assert!(setup_keys(&prefs).is_empty());
+    prefs.selected_setup = Some("Rainbow Wave".into());
+    let mut prefs: Prefs = serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
+    let mut pending = setup_keys(&prefs);
+    let mut devices = [
+        Device {
+            key: "k".into(),
+            brightness: true,
+            ..Default::default()
+        },
+        Device {
+            key: "m".into(),
+            brightness: true,
+            waiting: true,
+            ..Default::default()
+        },
+    ];
+    for expected in [Some(("k", 80)), None, Some(("m", 150)), None] {
+        if expected == Some(("m", 150)) {
+            devices[1].waiting = false;
+        }
+        let mut plan = ProfilePlan::build(prefs.current_setup().unwrap(), &prefs, &devices);
+        plan.keep_pending(&mut pending, &devices);
+        if let Some((key, level)) = expected {
+            assert_eq!(plan.tasks.len(), 1);
+            assert_eq!(plan.tasks[0].0.key, key);
+            assert_eq!(plan.tasks[0].1, [Change::Brightness(level)]);
+        } else {
+            assert!(plan.tasks.is_empty());
+        }
+    }
+    assert!(pending.is_empty());
+    prefs.profiles.remove(0);
+    assert!(prefs.current_setup().is_none());
 }

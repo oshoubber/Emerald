@@ -12,8 +12,9 @@ use std::{
 // Keep the frame rate independent of the visible cycle. All devices sample
 // the same monotonic clock, so a late transfer does not change the pace.
 const FRAME_MS: u64 = 40;
-const DEFAULT_CYCLE_MS: u64 = 2000;
-const UNITS: u64 = DEFAULT_CYCLE_MS / FRAME_MS * crate::model::WAVE_DEFAULT as u64;
+// 100% is one cycle per second. Changing the selected default must never
+// rescale the actual speed of an existing profile.
+const UNITS: u64 = 1000 / FRAME_MS * 100;
 fn phase(tick: u64, speed: u8) -> f32 {
     ((tick % UNITS * u64::from(speed)) % UNITS) as f32 / UNITS as f32
 }
@@ -33,7 +34,16 @@ pub(super) fn synapse_active() -> bool {
     active
 }
 
+fn keyboard_link_error(error: &str) -> bool {
+    error.starts_with("Sending a HID feature report failed:")
+        && [433, 1167, 31, 121]
+            .iter()
+            .any(|code| error.ends_with(&format!("(os error {code})")))
+}
+
 pub struct Clock {
+    pub(super) keyboard: bool,
+    pub(super) onboard: bool,
     frames: std::sync::Arc<std::sync::atomic::AtomicU64>,
     // None while paused. Reset the rate measurement after waking.
     since: std::sync::Arc<Mutex<Option<Instant>>>,
@@ -48,6 +58,38 @@ pub struct Clock {
 enum Command {
     Stop,
     PowerBlank(bool, mpsc::Sender<Result<(), String>>),
+}
+
+// Hold the original handle for restoration and respond to display/idle
+// changes. A timer tick here checks for Synapse but never sends a frame.
+fn hold_onboard_wave(
+    rx: &mpsc::Receiver<Command>,
+    speed: u8,
+    mut set: impl FnMut(Option<u8>) -> Result<(), String>,
+    conflict: impl Fn() -> bool,
+) -> bool {
+    let mut blank = false;
+    loop {
+        let msg = rx.recv_timeout(Duration::from_secs(2));
+        if conflict() {
+            return true;
+        }
+        match msg {
+            Ok(Command::PowerBlank(wanted, done)) => {
+                let result = if wanted == blank {
+                    Ok(())
+                } else {
+                    set((!wanted).then_some(speed))
+                };
+                if result.is_ok() {
+                    blank = wanted;
+                }
+                let _ = done.send(result);
+            }
+            Ok(Command::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return false,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
 }
 
 // Phase 1 acquires and samples inputs on their owning thread. Only then
@@ -108,6 +150,9 @@ fn wait(
 
 impl Clock {
     pub fn hz(&self) -> Option<f64> {
+        if self.onboard {
+            return None;
+        }
         let since = self.since.lock().unwrap();
         let elapsed = since.as_ref()?.elapsed().as_secs_f64();
         (elapsed >= 2.)
@@ -170,8 +215,10 @@ impl Clock {
         let count = frames.clone();
         let since = std::sync::Arc::new(Mutex::new(None));
         let epoch = since.clone();
+        let onboard = crate::hardware::wave::onboard_wave(&d, change);
+        let keyboard = d.blackwidow() && !onboard;
         let worker = thread::Builder::new()
-            .name("Lighting".into())
+            .name(if onboard { "Onboard Wave" } else { "Lighting" }.into())
             .spawn(move || {
                 static START: OnceLock<Instant> = OnceLock::new();
                 let start = *START.get_or_init(Instant::now);
@@ -205,8 +252,36 @@ impl Clock {
                         return;
                     }
                 };
+                if onboard {
+                    if let Err(e) = stream.set_onboard_wave(Some(speed)) {
+                        let _ = ready.send(Err(e));
+                        return;
+                    }
+                    *epoch.lock().unwrap() = Some(Instant::now());
+                    crate::wave_launch::record(
+                        &d.name,
+                        &format!("Onboard Wave acknowledged at {speed}%"),
+                    );
+                    let _ = ready.send(Ok(()));
+                    let conflict = hold_onboard_wave(
+                        &rx,
+                        speed,
+                        |rate| stream.set_onboard_wave(rate),
+                        synapse_active,
+                    );
+                    if conflict {
+                        stream.yield_to_synapse();
+                        let _ = events.send(Event::WaveStopped(
+                            d.key,
+                            "Synapse or Chroma started.".into(),
+                        ));
+                        ctx.request_repaint();
+                    }
+                    return;
+                }
                 let mut first = true;
                 let mut waiting = false;
+                let mut reconnects = 0u8;
                 let mut report =
                     (effect == Effect::Wave && crate::wave_launch::reporting()).then(Instant::now);
                 loop {
@@ -217,7 +292,13 @@ impl Clock {
                     } else {
                         // Avoid capturing any inputs on reconnect retries. The
                         // normal draw still checks the slot right before writing.
-                        let ready = if waiting { stream.ready() } else { Ok(true) };
+                        let ready = if reconnects > 0 {
+                            stream.reopen_keyboard().map(|()| true)
+                        } else if waiting {
+                            stream.ready()
+                        } else {
+                            Ok(true)
+                        };
                         ready.and_then(|connected| {
                             if !connected {
                                 return Ok(false);
@@ -239,9 +320,38 @@ impl Clock {
                             return;
                         }
                         *epoch.lock().unwrap() = Some(Instant::now());
+                        if crate::wave_launch::reporting() {
+                            let at = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_millis();
+                            crate::wave_launch::record(&d.name, &format!("First frame at {at}"));
+                        }
                         let _ = ready.send(Ok(()));
                         first = false;
                     } else if let Err(e) = frame {
+                        if keyboard
+                            && reconnects < 12
+                            && !synapse_active()
+                            && (keyboard_link_error(&e)
+                                || (reconnects > 0
+                                    && e.starts_with("Opening the HID collection failed:")))
+                        {
+                            reconnects += 1;
+                            *epoch.lock().unwrap() = None;
+                            count.store(0, std::sync::atomic::Ordering::Relaxed);
+                            animator.pause();
+                            if !wait(
+                                &rx,
+                                Duration::from_millis(500),
+                                &mut stream,
+                                &mut animator,
+                                &epoch,
+                            ) {
+                                return;
+                            }
+                            continue;
+                        }
                         crate::wave_launch::record(&d.name, &e);
                         drop(stream);
                         let _ = events.send(Event::WaveStopped(d.key, e));
@@ -284,6 +394,7 @@ impl Clock {
                             events.send(Event::MouseLink(d.key.clone(), super::MouseLink::Resumed));
                         ctx.request_repaint();
                     }
+                    reconnects = 0;
                     if epoch.lock().unwrap().is_none() {
                         count.store(0, std::sync::atomic::Ordering::Relaxed);
                         *epoch.lock().unwrap() = Some(Instant::now());
@@ -315,6 +426,8 @@ impl Clock {
             })
             .map_err(|e| e.to_string())?;
         let clock = Self {
+            keyboard,
+            onboard,
             commands,
             worker: Some(worker),
             mode: studio.is_none().then_some((effect, color)),
@@ -335,6 +448,28 @@ impl Drop for Clock {
             let _ = worker.join();
         }
     }
+}
+
+#[test]
+fn onboard_wave_only_writes_on_power_transitions() {
+    let (tx, rx) = mpsc::channel();
+    let (done, replies) = mpsc::channel();
+    for blank in [false, true, true, false, false] {
+        tx.send(Command::PowerBlank(blank, done.clone())).unwrap();
+    }
+    tx.send(Command::Stop).unwrap();
+    let mut writes = vec![];
+    assert!(!hold_onboard_wave(
+        &rx,
+        75,
+        |rate| {
+            writes.push(rate);
+            Ok(())
+        },
+        || false
+    ));
+    assert_eq!(writes, [None, Some(75)]);
+    assert_eq!(replies.try_iter().collect::<Vec<_>>(), vec![Ok(()); 5]);
 }
 
 #[test]
@@ -366,8 +501,9 @@ fn firefly_timed_wave() {
 }
 
 #[test]
-fn default_wave_takes_two_seconds_even_when_frames_are_skipped() {
-    assert_eq!(crate::model::WAVE_DEFAULT, 50);
+fn default_wave_runs_three_cycles_in_four_seconds_without_rescaling_saved_speeds() {
+    assert_eq!(phase(25, crate::model::WAVE_DEFAULT), 0.75);
+    assert_eq!(phase(100, crate::model::WAVE_DEFAULT), 0.);
     assert_eq!(FRAME_MS, 40);
     for t in [0, 1, 24, 37, 2499, 2501, u64::MAX - 50] {
         assert_eq!(phase(t, 50), phase(t + 50, 50));
@@ -411,4 +547,13 @@ fn handoff_releases_before_first_write_and_requires_device_ack() {
         );
         worker.join().unwrap();
     }
+}
+
+#[test]
+fn keyboard_link_reset_is_distinct_from_a_protocol_or_synapse_error() {
+    assert!(keyboard_link_error(
+        "Sending a HID feature report failed: A device which does not exist was specified. (os error 433)"
+    ));
+    assert!(!keyboard_link_error("Synapse or Chroma started."));
+    assert!(!keyboard_link_error("The device rejected the HID command"));
 }

@@ -523,9 +523,9 @@ fn wave_slider_has_centered_default_and_roundtrips() {
         mid: crate::model::WAVE_DEFAULT as f32,
         max: 100.,
     };
-    assert_eq!(scale.fraction(50.), 0.5);
+    assert_eq!(scale.fraction(75.), 0.5);
     assert_eq!(scale.value(0.), 20.);
-    assert_eq!(scale.value(0.5), 50.);
+    assert_eq!(scale.value(0.5), 75.);
     assert_eq!(scale.value(1.), 100.);
     for value in (20..=100).step_by(5) {
         assert_eq!(
@@ -686,7 +686,8 @@ pub fn field(
     let focus = u.memory(|m| m.has_focus(id));
     let h = anim(u, id.with("h"), u.rect_contains_pointer(r) || focus);
     glass(u.painter(), r, 11., 0., h, c(0x0e161d));
-    let a = u.put(
+
+    u.put(
         r.shrink2(vec2(10., 0.)),
         TextEdit::singleline(s)
             .id(id)
@@ -696,8 +697,7 @@ pub fn field(
             .char_limit(limit)
             .hint_text(hint)
             .frame(false),
-    );
-    a
+    )
 }
 pub const INKS: [[u8; 3]; 7] = [
     [118, 255, 194],
@@ -722,4 +722,39 @@ pub fn swatch(u: &Ui, pt: Pos2, color: [u8; 3], on: bool) -> bool {
         glyph(p, pt, 0xe73e, 10., BG.gamma_multiply(t));
     }
     a.on_hover_text(name).clicked()
+}
+
+pub(super) fn menu<T>(u: &Ui, res: &Response, contents: impl FnOnce(&mut Ui) -> T) -> Option<T> {
+    let id = res.id.with("menu");
+    if res.clicked() {
+        u.memory_mut(|m| m.toggle_popup(id));
+    }
+    let side = if res.rect.center().y > u.ctx().screen_rect().center().y {
+        AboveOrBelow::Above
+    } else {
+        AboveOrBelow::Below
+    };
+    popup::popup_above_or_below_widget(
+        u,
+        id,
+        res,
+        side,
+        popup::PopupCloseBehavior::CloseOnClickOutside,
+        contents,
+    )
+}
+pub(super) fn choice(u: &Ui, r: Rect, key: &str, text: &str, size: f32, col: C) -> Response {
+    let (a, h, d) = hit(u, r, key, text);
+    let p = u.painter();
+    glass(p, r.shrink(d), 10., 0., h, c(0x152930));
+    title(
+        p,
+        r.left() + 10.,
+        r.center().y,
+        &super::shortened(p, text, r.width() - 32., bold(size)),
+        size,
+        col,
+    );
+    glyph(p, pos2(r.right() - 15., r.center().y), 0xe70d, 11., MUTED);
+    a
 }

@@ -16,8 +16,10 @@ const RUN: *const u16 = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 const EMERALD: *const u16 = w!("Emerald");
 
 pub fn enabled() -> io::Result<bool> {
-    let mut size = 0;
-    // Query only the existence and type of Emerald's entry.
+    // A portable copy can move between updates. A stale entry pointing to
+    // another copy must not make this executable appear to start at sign-in.
+    let mut value = [0u16; 261];
+    let mut size = size_of_val(&value) as u32;
     let result = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
@@ -25,15 +27,26 @@ pub fn enabled() -> io::Result<bool> {
             EMERALD,
             RRF_RT_REG_SZ,
             null_mut(),
-            null_mut(),
+            value.as_mut_ptr().cast(),
             &mut size,
         )
     };
     match result {
-        ERROR_SUCCESS => Ok(true),
+        ERROR_SUCCESS => Ok(matches_command(&value, &std::env::current_exe()?)),
         ERROR_FILE_NOT_FOUND => Ok(false),
         code => Err(io::Error::from_raw_os_error(code as i32)),
     }
+}
+
+fn matches_command(value: &[u16], executable: &Path) -> bool {
+    let Some(end) = value.iter().position(|&c| c == 0) else {
+        return false;
+    };
+    let Ok(expected) = command_line(executable) else {
+        return false;
+    };
+    String::from_utf16_lossy(&value[..end])
+        .eq_ignore_ascii_case(&String::from_utf16_lossy(&expected[..expected.len() - 1]))
 }
 
 pub fn set_enabled(on: bool) -> io::Result<()> {
@@ -85,4 +98,13 @@ fn startup_command_quotes_the_executable_and_opens_in_tray() {
         "\"C:\\My Apps\\Émerald.exe\" --start-in-tray\0"
     );
     assert!(command_line(Path::new(&"x".repeat(260))).is_err());
+    assert!(matches_command(
+        &command,
+        Path::new(r"c:\my apps\Émerald.exe")
+    ));
+    assert!(!matches_command(&command, Path::new(r"C:\Old\Emerald.exe")));
+    assert!(!matches_command(
+        &command[..command.len() - 1],
+        Path::new(r"C:\My Apps\Émerald.exe")
+    ));
 }

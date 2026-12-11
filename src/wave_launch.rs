@@ -1,4 +1,4 @@
-//! One-shot, explicit batch launch. Normal starts never write lighting.
+//! Explicit Wave recovery takes precedence over the selected startup setup.
 use crate::{
     model::{Change, Device, WAVE_DEFAULT},
     service::{self, Task},
@@ -35,7 +35,8 @@ pub struct Launch {
 
 impl Launch {
     pub fn requested() -> Option<Self> {
-        if !std::env::args().any(|a| a == "--apply-wave-defaults")
+        let recovery = std::env::args().any(|a| a == "--apply-wave-defaults");
+        if (!recovery && std::env::var_os("EMERALD_STARTUP_TIMING").is_none())
             || std::env::var_os("EMERALD_SNAPSHOT").is_some()
         {
             return None;
@@ -44,7 +45,7 @@ impl Launch {
         if let Ok(f) = File::create_new(path) {
             let _ = RECEIPT.set((Instant::now(), Mutex::new(f)));
         }
-        Some(Self {
+        recovery.then(|| Self {
             save_profile: std::env::args().any(|a| a == "--save-wave-profile"),
             ..Default::default()
         })
@@ -134,7 +135,10 @@ fn recovery_includes_sleeping_mouse_without_overwriting_profiles() {
     let preset = launch.profile(&devices, &[existing]).unwrap();
     assert_eq!(preset.name, "Rainbow Wave 2");
     assert_eq!(preset.assignments.len(), 1);
-    assert_eq!(preset.assignments["mouse"], vec![Change::TimedWave(50)]);
+    assert_eq!(
+        preset.assignments["mouse"],
+        vec![Change::TimedWave(WAVE_DEFAULT)]
+    );
     assert!(launch.profile(&devices, &[]).is_none());
     assert!(launch.tasks(&devices).is_empty());
 }
@@ -156,7 +160,10 @@ fn batch_only_sends_wave_once_and_limits_wake_to_initial_targets() {
         ..d.clone()
     };
     let tasks = launch.tasks(&[d.clone(), asleep.clone(), Device::default()]);
-    assert_eq!(tasks, vec![(d.clone(), vec![Change::TimedWave(50)])]);
+    assert_eq!(
+        tasks,
+        vec![(d.clone(), vec![Change::TimedWave(WAVE_DEFAULT)])]
+    );
     assert!(!launch.finished());
     asleep.waiting = false;
     let new = Device {
@@ -165,7 +172,7 @@ fn batch_only_sends_wave_once_and_limits_wake_to_initial_targets() {
     };
     assert_eq!(
         launch.tasks(&[d, new, asleep.clone()]),
-        vec![(asleep, vec![Change::TimedWave(50)])]
+        vec![(asleep, vec![Change::TimedWave(WAVE_DEFAULT)])]
     );
     assert!(launch.finished());
 }
