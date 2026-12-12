@@ -61,7 +61,6 @@ impl ChoiceMenu {
 #[derive(Clone)]
 enum Overlay {
     Scenes,
-    SceneReview,
     Options,
     Pairing,
     LightingBatch,
@@ -216,6 +215,8 @@ pub struct App {
     wave_launch: Option<crate::wave_launch::Launch>,
     pending_setup: std::collections::BTreeSet<String>,
     stage: Option<Stage>,
+    preview_available: bool,
+    hologram: Option<crate::graphics::hologram::Renderer>,
     logo: TextureHandle,
     tx: Sender<Job>,
     rx: Receiver<Update>,
@@ -238,6 +239,7 @@ pub struct App {
     busy: bool,
     writing: bool,
     snapshot_mode: bool,
+    isolated_capture: bool,
     setup_edit: Preset,
     applying: std::collections::BTreeSet<String>,
     last_scan: Option<f64>,
@@ -252,8 +254,7 @@ pub struct App {
     entry: String,
     other: String,
     custom: [u8; 3],
-    profile_apply: Option<(String, String)>,
-    group_log: Option<Vec<String>>,
+    batch: Option<receipt::Batch>,
     alert: Option<(String, String)>,
     reduced: bool,
     sys_reduce: bool,
@@ -349,14 +350,22 @@ impl App {
             TextureOptions::LINEAR,
         );
         let profile_capture = std::env::var_os("EMERALD_SNAPSHOT").and_then(|_| {
-            std::env::args()
-                .find(|a| matches!(a.as_str(), "--save-device-profile" | "--edit-setup"))
+            std::env::args().find(|a| {
+                matches!(
+                    a.as_str(),
+                    "--save-device-profile" | "--edit-setup" | "--setup-status"
+                )
+            })
         });
         let studio_capture = std::env::var_os("EMERALD_SNAPSHOT").is_some()
             && std::env::args().any(|a| matches!(a.as_str(), "--studio" | "--studio-focus"));
         let settings_capture = std::env::var_os("EMERALD_SNAPSHOT").is_some()
             && std::env::args().any(|a| matches!(a.as_str(), "--settings" | "--preferences"));
-        let isolated_capture = profile_capture.is_some() || studio_capture || settings_capture;
+        let product_capture = cfg!(feature = "visual-fixtures")
+            && std::env::var_os("EMERALD_SNAPSHOT").is_some()
+            && std::env::args().any(|a| a == "--product-fixture");
+        let isolated_capture =
+            profile_capture.is_some() || studio_capture || settings_capture || product_capture;
         let data = if isolated_capture {
             Ok(Prefs::default())
         } else {
@@ -374,6 +383,14 @@ impl App {
         });
         // Rules survive restarts. Desktop-wide input interception requires a fresh opt-in.
         prefs.keyboard.enabled = false;
+        #[cfg(feature = "visual-fixtures")]
+        if std::env::var_os("EMERALD_SNAPSHOT").is_some() {
+            prefs.mouse_button_list = std::env::args().any(|a| a == "--button-list");
+            prefs.flat_preview = std::env::args().any(|a| a == "--flat-preview");
+            if std::env::args().any(|a| a == "--no-aurora") {
+                prefs.continuous = false;
+            }
+        }
         let wave_launch = crate::wave_launch::Launch::requested();
         let pending_setup = if wave_launch.is_none()
             && std::env::var_os("EMERALD_SNAPSHOT").is_none()
@@ -385,7 +402,23 @@ impl App {
         };
         let (tx, rx) = if isolated_capture {
             // Offline fixtures never start a hardware worker or persist preferences.
-            (std::sync::mpsc::channel().0, std::sync::mpsc::channel().1)
+            let (events, receive) = std::sync::mpsc::channel();
+            if product_capture {
+                let mut devices = studio::demo_devices();
+                for d in &mut devices {
+                    d.connection = "USB".into();
+                    d.brightness = true;
+                    d.name = match d.pid {
+                        0x0c02 => "Goliathus Extended Chroma".into(),
+                        0x056f => "Seiren V3 Chroma".into(),
+                        0x0f08 => "Base Station Chroma".into(),
+                        _ => d.name.clone(),
+                    };
+                }
+                let _ = events.send(Update::Devices(devices));
+                let _ = events.send(Update::Done);
+            }
+            (std::sync::mpsc::channel().0, receive)
         } else {
             let (tx, rx) = service::start(ctx.clone(), &prefs);
             crate::windows::tray::connect_service(tx.clone());
@@ -410,6 +443,8 @@ impl App {
             preview_wave: std::env::args()
                 .find_map(|s| u16::from_str_radix(s.strip_prefix("--preview-wave=")?, 16).ok()),
             stage,
+            preview_available: cc.gl.is_some(),
+            hologram: None,
             logo,
             tx,
             rx,
@@ -433,6 +468,7 @@ impl App {
             busy: !(studio_capture || settings_capture),
             writing: false,
             snapshot_mode: std::env::var_os("EMERALD_SNAPSHOT").is_some(),
+            isolated_capture,
             setup_edit: Default::default(),
             applying: Default::default(),
             last_scan: None,
@@ -449,8 +485,7 @@ impl App {
             entry: String::new(),
             other: String::new(),
             custom: INKS[0],
-            profile_apply: None,
-            group_log: None,
+            batch: None,
             alert,
             reduced: false,
             sys_reduce: system_reduced(),
@@ -460,7 +495,22 @@ impl App {
         if studio_capture {
             app.studio_snapshot(ctx);
         } else if let Some(view) = profile_capture {
-            app.profile_capture_dialog(view == "--edit-setup", ctx);
+            app.profile_capture_dialog(view != "--save-device-profile", ctx);
+            #[cfg(feature = "visual-fixtures")]
+            if view == "--setup-status" {
+                app.overlay = None;
+                let mut batch =
+                    receipt::Batch::new(receipt::Target::Profile(None, "Gaming".into()), vec![]);
+                if std::env::args().any(|a| a == "--unconfirmed") {
+                    batch
+                        .issues
+                        .push("BlackWidow Elite · Device unavailable".into());
+                    batch.finish(0);
+                } else if std::env::args().any(|a| a == "--complete") {
+                    batch.finish(0);
+                }
+                app.batch = Some(batch);
+            }
         }
         app
     }
@@ -908,24 +958,20 @@ impl App {
                             ));
                         }
                     }
-                    if self.profile_apply.as_ref().is_some_and(|(k, _)| k == &key)
-                        && let Some((_, profile)) = self.profile_apply.take()
-                        && warn
-                    {
-                        self.alert =
-                            Some((format!("{profile} · Check device settings"), text.clone()));
-                    }
-                    if let Some(log) = &mut self.group_log {
+                    if warn && let Some(batch) = self.batch.as_mut().filter(|b| b.running()) {
                         let model = self
                             .devices
                             .iter()
                             .find(|d| d.key == key)
                             .map(name)
                             .unwrap_or("Device");
-                        log.push(format!("{model}\n{text}"));
+                        batch.issues.push(format!("{model} · {text}"));
                     }
                 }
                 Update::Error(e) => {
+                    if let Some(batch) = self.batch.as_mut().filter(|b| b.running()) {
+                        batch.issues.push(e.clone());
+                    }
                     self.last_scan = Some(time);
                     self.scan_err = e;
                 }
@@ -936,7 +982,9 @@ impl App {
                 }
                 Update::Done => {
                     inventory_ready = true;
-                    self.profile_apply = None;
+                    if let Some(batch) = &mut self.batch {
+                        batch.finish(self.applying.len());
+                    }
                     self.busy = false;
                     self.writing = false;
                     self.applying.clear();
@@ -985,14 +1033,6 @@ impl App {
                         self.tab = Tab::Light;
                         self.open_lighting_batch(&d, change, ctx);
                     }
-                    if let Some(log) = self.group_log.take() {
-                        let heading = if std::mem::take(&mut self.studio.applying) {
-                            "Scene results"
-                        } else {
-                            "Profile results"
-                        };
-                        self.alert = Some((heading.into(), log.join("\n\n")));
-                    }
                 }
             }
         }
@@ -1021,6 +1061,10 @@ impl App {
             && let Some((heading, msg)) = self.alert.take()
         {
             self.open(Overlay::Messages(heading, msg), ctx);
+        }
+        // Offline previews have no hardware worker, even if their window gains focus.
+        if self.isolated_capture {
+            return;
         }
         if !self.busy
             && let Some((key, s)) = self.drafts.iter_mut().find(|(_, s)| s.refresh_mouse)
@@ -1169,6 +1213,9 @@ impl App {
                 code,
                 self.page == page,
             ) {
+                if page == Page::Studio && self.page != Page::Studio {
+                    self.enter_studio();
+                }
                 self.page = page;
                 self.intro = time;
             }

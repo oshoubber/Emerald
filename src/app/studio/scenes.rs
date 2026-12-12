@@ -162,139 +162,80 @@ impl App {
         }
     }
 
-    pub(in crate::app) fn scene_review(&mut self, u: &mut Ui, r: Rect) {
-        let p = u.painter().clone();
-        let x = r.left();
-        title(
-            &p,
-            x,
-            r.top() + 4.,
-            &shortened(&p, &self.studio.work.set.name, r.width(), bold(17.)),
-            17.,
-            ACC,
-        );
-        label(
-            &p,
-            x,
-            r.top() + 34.,
-            "Replaces lighting on every zone of each checked device.",
-            14.,
-            WHITE,
-        );
-        label(
-            &p,
-            x,
-            r.top() + 56.,
-            "Keep Emerald running for Studio effects. Preview simulates input.",
-            14.,
-            MUTED,
-        );
-        let mut child = u.new_child(UiBuilder::new().max_rect(at(
-            x,
-            r.top() + 79.,
-            r.width(),
-            r.height() - 139.,
-        )));
-        let mut tasks = vec![];
-        let devices = self.studio_devices();
-        let ed = &mut self.studio;
-        ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(&mut child, |u| {
-                for d in &devices {
-                    let Some(scene) = ed.work.set.devices.get(&d.key) else {
-                        continue;
-                    };
-                    let mut checked = ed.review.contains(&d.key);
-                    let mut scene = scene.clone();
-                    Arc::make_mut(&mut scene).name.clone_from(&ed.work.set.name);
-                    let op = command(d, &scene);
-                    let staged = self
-                        .drafts
-                        .get(&d.key)
-                        .is_some_and(|v| v.staged.iter().any(|c| service::field(c) == "Lighting"));
-                    let usable = op.is_some() && !staged;
-                    checked &= usable;
-                    let caption = if staged {
-                        "Apply or discard lighting edits in Devices".into()
-                    } else if !usable {
-                        "Unsupported assignment".into()
-                    } else {
-                        let mut effects = vec![];
-                        for i in indices(d) {
-                            let label = effect_name(scene.leds[i].effect);
-                            if !effects.contains(&label) {
-                                effects.push(label)
-                            }
-                        }
-                        effects.join("  ·  ")
-                    };
-                    let (_, row) = u.allocate_space(vec2(r.width() - 12., 49.));
-                    let mut row_ui = u.new_child(UiBuilder::new().max_rect(row).id_salt(&d.key));
-                    if !usable {
-                        row_ui.disable();
-                    }
-                    let (a, h, _) = hit(&row_ui, row, "device", name(d));
-                    if a.on_hover_text(&caption).clicked() {
-                        checked = !checked;
-                        if checked {
-                            ed.review.insert(d.key.clone());
-                        } else {
-                            ed.review.remove(&d.key);
-                        }
-                    }
-                    let p = row_ui.painter();
-                    p.rect_filled(row, 11., WHITE.gamma_multiply(0.04 + 0.08 * h));
-                    glyph(
-                        p,
-                        pos2(x + 21., row.center().y),
-                        if checked { 0xe73d } else { 0xe739 },
-                        16.,
-                        if checked { ACC } else { MUTED },
-                    );
-                    title(p, x + 43., row.center().y - 10., name(d), 14., WHITE);
-                    label(
-                        p,
-                        x + 43.,
-                        row.center().y + 10.,
-                        &shortened(p, &caption, row.width() - 57., bold(12.)),
-                        12.,
-                        if usable { ICE } else { ORANGE },
-                    );
-                    if checked && let Some(op) = op {
-                        tasks.push((d.clone(), vec![op]))
-                    }
-                }
-                let missing = ed
-                    .work
-                    .included
-                    .iter()
-                    .filter(|key| !devices.iter().any(|d| &d.key == *key))
-                    .count();
-                if missing > 0 {
-                    u.colored_label(
-                        ORANGE,
-                        format!("{missing} disconnected or asleep. Skipped."),
-                    );
-                }
-            });
-        let n = tasks.len();
-        let apply = format!("Apply to {n} device{}", if n == 1 { "" } else { "s" });
-        if action(
-            u,
-            at(r.right() - 195., r.bottom() - 42., 195., 42.),
-            &apply,
-            true,
-            n > 0 && !self.busy && !ed.demo,
-        ) {
-            ed.applying = true;
-            self.group_log = Some(vec![]);
+    pub(super) fn apply_scene(&mut self) {
+        if self.busy || self.studio.demo || self.studio.work.included.is_empty() {
+            return;
+        }
+        let (tasks, issues) = self.studio.work.plan(&self.devices, |key| {
+            self.drafts
+                .get(key)
+                .is_some_and(|v| v.staged.iter().any(|c| service::field(c) == "Lighting"))
+        });
+        let mut feedback = receipt::Batch::new(receipt::Target::Scene, issues);
+        if tasks.is_empty() {
+            feedback.finish(0);
+        } else {
             self.send(Job::Write(tasks));
-            self.closing = true;
-            if !self.busy {
-                self.studio.applying = false;
-                self.group_log = None
+            if !self.writing {
+                return;
             }
         }
+        self.batch = Some(feedback);
     }
+}
+
+impl Work {
+    fn plan(
+        &self,
+        devices: &[Device],
+        staged: impl Fn(&str) -> bool,
+    ) -> (Vec<service::Task>, Vec<String>) {
+        let mut tasks = Vec::new();
+        let mut issues = Vec::new();
+        for key in &self.included {
+            let Some(d) = devices.iter().find(|d| &d.key == key && !d.waiting) else {
+                issues.push("A device is asleep or disconnected.".into());
+                continue;
+            };
+            if staged(key) {
+                issues.push(format!(
+                    "{} · Finish the lighting edit in Devices first.",
+                    name(d)
+                ));
+                continue;
+            }
+            let op = self.set.devices.get(key).and_then(|source| {
+                let mut scene = source.clone();
+                if scene.name != self.set.name {
+                    Arc::make_mut(&mut scene).name.clone_from(&self.set.name);
+                }
+                command(d, &scene)
+            });
+            if let Some(op) = op {
+                tasks.push((d.clone(), vec![op]));
+            } else {
+                issues.push(format!(
+                    "{} · This lighting assignment is unavailable.",
+                    name(d)
+                ));
+            }
+        }
+        (tasks, issues)
+    }
+}
+
+#[test]
+fn direct_apply_only_targets_scene_members_and_protects_pending_edits() {
+    let devices = demo_devices();
+    let mut work = example(&devices);
+    work.included = BTreeSet::from([devices[0].key.clone()]);
+    let (tasks, notes) = work.plan(&devices, |_| false);
+    assert!(notes.is_empty());
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].0.key, devices[0].key);
+    assert!(matches!(tasks[0].1.as_slice(), [Change::Studio(_)]));
+    let (tasks, notes) = work.plan(&devices, |_| true);
+    assert!(tasks.is_empty());
+    assert_eq!(notes.len(), 1);
+    assert!(work.plan(&[], |_| false).0.is_empty());
 }

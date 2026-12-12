@@ -7,15 +7,15 @@ out vec4 fragColor;
 #define TAU 6.28318
 
 vec3 gradientHash(vec3 p) {
-  p = vec3(
+  vec2 hash = vec2(
     dot(p, vec3(127.1, 311.7, 234.6)),
-    dot(p, vec3(269.5, 183.3, 198.3)),
-    dot(p, vec3(169.5, 283.3, 156.9))
+    dot(p, vec3(269.5, 183.3, 198.3))
   );
-  vec3 h = fract(sin(p) * 43758.5453123);
-  float phi = acos(2.0 * h.x - 1.0);
+  vec2 h = fract(sin(hash) * 43758.5453123);
+  // The hash already gives cos(phi). Recover sin(phi) on [0, pi].
+  float z = 2.0 * h.x - 1.0;
   float theta = TAU * h.y;
-  return vec3(cos(theta) * sin(phi), sin(theta) * cos(phi), cos(phi));
+  return vec3(cos(theta) * sqrt(max(0.,1.-z*z)), sin(theta) * z, z);
 }
 
 float quinticSmooth(float t) {

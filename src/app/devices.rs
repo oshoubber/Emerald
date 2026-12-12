@@ -1,4 +1,6 @@
 use super::*;
+use crate::graphics::hologram::{Orbit, Scene as Preview, View as Camera};
+use crate::graphics::products::Product;
 #[path = "keyboard.rs"]
 mod keyboard_ui;
 #[path = "microphone.rs"]
@@ -45,6 +47,9 @@ impl Layout {
         // Snap large font sizes to eight-point increments when dragging the window edge.
         let size = (216. * self.scale / 8.).round() * 8.;
         Rect::from_center_size(self.center_at(318.), vec2(size * 1.15, size))
+    }
+    fn preview_selector(&self) -> Rect {
+        Rect::from_center_size(self.center_at(633.), vec2(124., 36.) * self.scale.max(0.85))
     }
     fn sparkle_line(&self, kind: Kind) -> Pos2 {
         let bounds = self.symbol_bounds();
@@ -161,11 +166,27 @@ impl App {
         if self.capture.is_some() && std::env::args().any(|a| a == "--warning-preview") {
             draft.result = Some(("DPI · sent, unverified".into(), true));
         }
+        #[cfg(feature = "visual-fixtures")]
+        if self.capture.is_some()
+            && std::env::args().any(|a| a == "--product-fixture")
+            && let Some(state) =
+                std::env::args().find_map(|a| a.strip_prefix("--apply-preview=").map(str::to_owned))
+        {
+            let op = Change::PacedEffect(Effect::Spectrum, [0; 3], 65);
+            draft.edit(op.clone());
+            if state != "pending" {
+                draft.live = draft.value();
+                draft.applied(&op);
+                draft.result = Some(("Lighting · Streaming from Emerald".into(), false));
+                let age = if state == "expired" { 6 } else { 1 };
+                draft.result_since = Some(std::time::Instant::now() - Duration::from_secs(age));
+            }
+        }
         let tabs = available_tabs(&d);
         if !tabs.iter().any(|&(tab, _)| tab == self.tab) {
             self.tab = tabs.first().map_or(Tab::Light, |&(tab, _)| tab);
         }
-        if d.basilisk() && self.tab == Tab::Mouse {
+        if d.basilisk() && matches!(self.tab, Tab::Mouse | Tab::Customize) {
             layout.inspector.max.y += 54. * layout.height;
         }
         if !tabs.is_empty() && self.tab == Tab::Light {
@@ -497,6 +518,117 @@ impl App {
             let bounds = layout.symbol_bounds();
             let point = bounds.center();
             glow(p, point, 278. * s, 229. * s, C::from_black_alpha(187));
+            let product = Product::identify(d);
+            if self.preview_available
+                && product.is_some()
+                && let Some(spatial) = mouse_customize::layer_buttons(
+                    self,
+                    u,
+                    layout.preview_selector(),
+                    "Device preview",
+                    ["2D", "3D"],
+                    !self.prefs.flat_preview,
+                    s,
+                )
+            {
+                self.prefs.flat_preview = !spatial;
+                if !self.read_only
+                    && !self.snapshot_mode
+                    && let Err(err) = storage::save(&self.prefs)
+                {
+                    self.alert = Some(("View preference wasn't saved".into(), err));
+                }
+                u.ctx().request_repaint();
+            }
+            if let (Some(model), Some(renderer)) = (product, &self.hologram) {
+                let wide = matches!(
+                    model,
+                    Product::Extended | Product::Keyboard | Product::Firefly
+                );
+                let floor = point + vec2(0., if wide { 155. } else { 172. } * s);
+                if self.prefs.flat_preview {
+                    let (view, size) = Camera::still(model);
+                    glow(p, point, 231. * s, 205. * s, ICE.gamma_multiply(0.14));
+                    glow(p, floor, 171. * s, 21. * s, ACC.gamma_multiply(0.15));
+                    crate::graphics::sparkles::draw(p, floor, s, self.phase);
+                    renderer.draw(
+                        p,
+                        Rect::from_center_size(point, size * s),
+                        Preview {
+                            model,
+                            still: true,
+                            view,
+                            phase: 0.,
+                            emphasis: (0, 0.),
+                        },
+                    );
+                    return;
+                }
+                let mut camera = Camera::hero(model);
+                let time = if self.reduced { 0. } else { self.phase };
+                #[cfg(feature = "visual-fixtures")]
+                let time = if self.snapshot_mode {
+                    std::env::args()
+                        .find_map(|arg| arg.strip_prefix("--preview-phase=")?.parse::<f32>().ok())
+                        .unwrap_or(time)
+                } else {
+                    time
+                };
+                let area =
+                    Rect::from_center_size(point, vec2(if wide { 610. } else { 404. }, 388.) * s);
+                let response = u
+                    .interact(
+                        area.shrink2(vec2(44., 38.) * s),
+                        u.id().with(("orbit", d.pid)),
+                        Sense::drag(),
+                    )
+                    .on_hover_cursor(CursorIcon::Grab);
+                if response.dragged() {
+                    u.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                }
+                let delta = response.drag_delta();
+                let elapsed = u.input(|i| i.stable_dt.min(0.1));
+                camera.orbit = u.data_mut(|data| {
+                    let orbit = data.get_temp_mut_or_default::<Orbit>(response.id);
+                    if response.dragged() {
+                        orbit.drag(delta / (130. * s));
+                    } else if self.reduced {
+                        *orbit = Orbit::default();
+                    } else {
+                        orbit.relax(elapsed);
+                    }
+                    *orbit
+                });
+                if !response.dragged() && camera.orbit != Orbit::default() {
+                    u.ctx().request_repaint();
+                }
+                let orbit = (0.47 * time).sin() * if wide { 0.055 } else { 0.15 };
+                if matches!(model, Product::Mic | Product::Stand) {
+                    camera.yaw += orbit;
+                } else {
+                    camera.rotation[2] += orbit;
+                }
+                camera.rotation[1] += (0.6 * time).sin() * 0.06;
+                camera.fit_wide(model);
+                camera.zoom *= s;
+                camera.lift = (time * 1.38).sin() * 5. * s;
+                let pos = point + vec2(0., camera.lift);
+                glow(p, pos, 231. * s, 205. * s, ICE.gamma_multiply(0.14));
+                glow(p, floor, 171. * s, 21. * s, ACC.gamma_multiply(0.15));
+                crate::graphics::sparkles::draw(p, floor, s, self.phase);
+                renderer.draw(
+                    p,
+                    area,
+                    Preview {
+                        model,
+                        still: false,
+                        view: camera,
+                        phase: time,
+                        emphasis: (0, 0.),
+                    },
+                );
+                return;
+            }
             crate::graphics::sparkles::draw(p, layout.sparkle_line(d.kind), s, self.phase);
             let code = device_icon(d);
             if code != DOCK {
@@ -1376,7 +1508,7 @@ impl App {
         let apply = at(r.right() - apply_width, y, apply_width, (39. * s).max(31.));
         let applying = self.applying.contains(&d.key);
         let paused = draft.lighting_paused && self.tab == Tab::Light;
-        if applying || draft.result.is_some() || (paused && !pending && !shared) {
+        if applying || draft.result.is_some() || (paused && !pending) {
             let band = at(r.left(), y, r.width(), (39. * s).max(31.));
 
             let mut status = if paused && !applying && draft.result.is_none() {
@@ -1422,6 +1554,16 @@ impl App {
             }
             return;
         }
+        // Being able to share the current effect is not a pending edit. Once
+        // the checkmark expires, only offer a retry for write-only lighting.
+        let repeat = if !pending && shared {
+            lighting::unverified_effect(d, draft)
+        } else {
+            None
+        };
+        if !pending && repeat.is_none() {
+            return;
+        }
         if shared {
             let change = lighting::source_change(d, draft);
             let button = at(r.left(), y, pair_width, (39. * s).max(31.));
@@ -1440,30 +1582,17 @@ impl App {
                 self.open_lighting_batch(d, op, u.ctx());
             }
         }
-        if pending || shared {
-            let repeat = if !pending && shared {
-                lighting::source_change(d, draft)
-            } else {
-                None
-            };
-            if action(
-                u,
-                apply,
-                "Apply changes",
-                true,
-                !self.busy && (pending || repeat.is_some()),
-            ) {
-                if let Some(op) = repeat {
-                    draft.edit(op);
-                }
-                let edits = draft
-                    .staged
-                    .iter()
-                    .filter(|op| self.tab.contains(op))
-                    .cloned()
-                    .collect();
-                self.send(Job::Write(vec![(d.clone(), edits)]));
+        if action(u, apply, "Apply changes", true, !self.busy) {
+            if let Some(op) = repeat {
+                draft.edit(op);
             }
+            let edits = draft
+                .staged
+                .iter()
+                .filter(|op| self.tab.contains(op))
+                .cloned()
+                .collect();
+            self.send(Job::Write(vec![(d.clone(), edits)]));
         }
     }
 }
@@ -1639,6 +1768,12 @@ fn symbol_clears_status_and_controls_across_aspect_ratios() {
             assert!(mouse_top.min(keyboard_top) - strip_y >= 16.);
             assert!(visible.top() > layout.lamp().top() + 20. * layout.scale);
             assert!(layout.sparkle_line(Kind::Mouse).y > visible.bottom());
+            let selector = layout.preview_selector();
+            let sparkles_end = layout.center_at(318.).y + (172. + 103.) * layout.scale;
+            assert!(selector.top() > sparkles_end);
+            assert!(selector.bottom() < height);
+            assert!(selector.left() > layout.rail.right());
+            assert!(selector.right() < layout.inspector.left());
             assert!(
                 (layout.lamp().width() * 0.8 - crate::graphics::sparkles::WIDTH * layout.scale)
                     .abs()

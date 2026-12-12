@@ -40,7 +40,7 @@ impl<'a> Drawing<'a> {
                 format!(
                     "{}   ·   {}",
                     zone_name(d, &[i]),
-                    effect_name(ed.work.set.devices[&d.key].leds[i].effect)
+                    effect_name(ed.work.set.devices[&d.key].top(i).effect)
                 )
             } else {
                 format!("Select all of {}. Double-click to focus.", name(d))
@@ -55,6 +55,8 @@ impl<'a> Drawing<'a> {
                     indices(d).collect()
                 };
                 if add {
+                    ed.stack = Default::default();
+                    ed.active_layer.clear();
                     let target = ed.selection.entry(d.key.clone()).or_default();
                     for i in list {
                         if let Some(pos) = target.iter().position(|n| *n == i) {
@@ -69,7 +71,7 @@ impl<'a> Drawing<'a> {
                 }
             }
             if a.double_clicked() {
-                ed.focus = Some(d.key.clone())
+                ed.focus_device(d)
             }
         }
         if a.drag_started() {
@@ -97,6 +99,8 @@ impl<'a> Drawing<'a> {
                 }
             }
             if !list.is_empty() {
+                ed.stack = Default::default();
+                ed.active_layer.clear();
                 ed.selection = list
             }
             self.p.rect_filled(marquee, 2., ACC.gamma_multiply(0.14));
@@ -120,7 +124,10 @@ impl<'a> Drawing<'a> {
         let pixels = scene.preview(d, t);
         let active = ed.selection.get(&d.key);
         let chosen = |i: usize| active.is_some_and(|a| a.contains(&i));
-        let pick = |i: usize| chosen(i) && ed.playback.is_none();
+        // A full-device selection is already identified in the inspector.
+        // Keep the effect colors visible, but never hide a targeted selection.
+        let partial = active.is_some_and(|a| a.len() < indices(d).count());
+        let pick = |i: usize| partial && chosen(i);
         let k = slot(d);
         let sizes = [
             (592., 185.),
@@ -151,6 +158,10 @@ impl<'a> Drawing<'a> {
         match k {
             0 => {
                 shell(body, 11. * s);
+                if active.is_some() && !partial {
+                    // Outline the whole board without tinting the preview of each key.
+                    border(p, body, 11. * s, ACC);
+                }
                 for tile in art::tiles() {
                     let i = tile.index;
                     let q = body.min + (tile.housing.min - pos2(13., 15.)) * s;
@@ -198,14 +209,14 @@ impl<'a> Drawing<'a> {
                 shell(card(0., 0., 96., 151.), 47. * s);
                 line(pt(0., -73.), pt(0., -9.), 1.4, EDGE);
                 line(pt(-44., -9.), pt(44., -9.), 1.4, EDGE);
-                for i in 0..2 {
+                for (i, &color) in pixels.iter().take(2).enumerate() {
                     let z = if i == 0 {
                         card(0., -36., 13., 27.)
                     } else {
                         card(0., 26., 11., 11.)
                     };
                     let over = self.target(id, Some(i), z.expand(6. * s));
-                    if i == 0 && scene.leds[i].effect == Effect::Ripple {
+                    if i == 0 && scene.top(i).effect == Effect::Ripple {
                         for rad in [21., 32.] {
                             p.circle_stroke(
                                 z.center(),
@@ -214,7 +225,7 @@ impl<'a> Drawing<'a> {
                             );
                         }
                     }
-                    zones::light_cell(p, z, rgb(pixels[i]), pick(i), self.zone_hover(id, i, over));
+                    zones::light_cell(p, z, rgb(color), pick(i), self.zone_hover(id, i, over));
                 }
             }
             2 => {
@@ -360,39 +371,45 @@ impl App {
         self.pane(p, desk, 26. * s);
         let ed = &mut self.studio;
         let inside = desk.shrink2(vec2(28. * s, 0.));
+        if ed.assignments_open {
+            ed.assignments(u, inside, devs, s);
+            ed.inspector(u, inspector, devs, s, false);
+            return;
+        }
         let top = at(
             inside.left(),
             inside.top() + 6. * s,
             inside.width(),
             58. * s,
         );
-        let hint = if ed.playback.is_some() {
-            "Simulated preview"
-        } else if s < 0.76 {
+        let hint = if s < 0.76 {
             "Click or drag to select zones"
         } else {
             "Click or drag to select zones   ·   Ctrl to add"
         };
         heading(p, top, "DESK VIEW", hint, s);
-        let all = at(
-            inside.right() - 259. * s,
+        let focus = at(
+            inside.right() - 125. * s,
             top.center().y - 18. * s,
             120. * s,
             36. * s,
         );
-        if action(u, all, "Select all", false, true) {
-            ed.selection = devs
-                .iter()
-                .map(|d| (d.key.clone(), indices(d).collect()))
-                .collect();
-        }
-        if action(u, all.translate(vec2(134. * s, 0.)), "Focus", false, true) {
+        ed.playback.button(
+            u,
+            at(
+                focus.left() - 178. * s,
+                focus.top(),
+                164. * s,
+                focus.height(),
+            ),
+            self.reduced,
+        );
+        if action(u, focus, "Focus", false, true) {
             let d = devs
                 .iter()
                 .find(|d| ed.selection.contains_key(&d.key))
                 .unwrap_or(&devs[0]);
-            ed.focus = Some(d.key.clone());
-            ed.selection.retain(|key, _| key == &d.key);
+            ed.focus_device(d);
         }
         let row = at(
             inside.left(),
@@ -481,45 +498,7 @@ impl App {
         self.pane(&p, rail, 26. * s);
         self.pane(&p, footer, 26. * s);
         let ed = &mut self.studio;
-        let inner = rail.shrink(11. * s);
-        let w = inner.width() / devs.len().clamp(1, 7) as f32;
-        let mut child = u.new_child(UiBuilder::new().id_salt("studio rail").max_rect(inner));
-        ScrollArea::horizontal()
-            .auto_shrink([false, false])
-            .show(&mut child, |u| {
-                let (_, bounds) = u.allocate_space(vec2(w * devs.len() as f32, inner.height()));
-                for (i, d) in devs.iter().enumerate() {
-                    let card = at(
-                        bounds.left() + i as f32 * w,
-                        bounds.top(),
-                        w,
-                        bounds.height(),
-                    )
-                    .shrink2(vec2(3. * s, 0.));
-                    let on = Some(&d.key) == ed.focus.as_ref();
-                    let (a, h, z) = hit(u, card, &d.key, name(d));
-                    let p = u.painter();
-                    if on {
-                        glass(p, card, 16. * s, 0.66, h, PINE)
-                    } else {
-                        p.rect_filled(card.shrink(z), 16. * s, WHITE.gamma_multiply(h * 0.08));
-                    }
-                    let ink = if on { ACC } else { mix(MUTED, WHITE, h) };
-                    device_glyph(
-                        p,
-                        card.center() - vec2(0., 15. * s),
-                        device_icon(d),
-                        27. * s,
-                        ink,
-                    );
-                    let size = (16. * s).max(11.);
-                    let tag = shortened(p, SLOTS[slot(d)].2, card.width() - 6., bold(size));
-                    center_text(p, card.center() + vec2(0., 19. * s), &tag, size, ink);
-                    if a.on_hover_text(name(d)).clicked() {
-                        ed.select(d, indices(d).collect())
-                    }
-                }
-            });
+        ed.focus_rail(u, rail.shrink(11. * s), devs, s);
         let id = devs
             .iter()
             .position(|d| Some(&d.key) == ed.focus.as_ref())
@@ -540,82 +519,25 @@ impl App {
         ) {
             ed.focus = None
         }
-        let hint = if ed.playback.is_some() {
-            "Simulated preview"
-        } else if d.blackwidow() {
-            "Click or drag to select keys   ·   Ctrl to add"
-        } else {
-            "Click or drag to select zones   ·   Ctrl to add"
-        };
-        label(
-            &p,
-            header.left() + 164. * s,
-            header.center().y,
-            hint,
-            (17. * s).max(11.5),
-            WHITE,
+        let playback = at(
+            header.left() + 150. * s,
+            header.top(),
+            164. * s,
+            header.height(),
         );
-        let mut x = header.right();
-        let mut col = |w: f32| {
-            x -= w * s;
-            let r = at(x, header.top(), w * s, header.height());
-            x -= 12. * s;
-            r
-        };
-        let groups = choice(
+        ed.playback.button(u, playback, self.reduced);
+        ed.layer_controls(
             u,
-            col(166.),
-            "groups",
-            if d.blackwidow() {
-                "Key groups"
-            } else {
-                "Zones"
-            },
-            (16. * s).max(12.),
-            WHITE,
+            d,
+            at(
+                playback.right() + 24. * s,
+                header.top(),
+                432. * s,
+                header.height(),
+            ),
+            s,
         );
-        menu(u, &groups, |u| {
-            ScrollArea::vertical().max_height(300.).show(u, |u| {
-                u.set_min_width(152.);
-                let mut option = |name: &str, leds: Vec<usize>| {
-                    if u.selectable_label(false, name).clicked() {
-                        ed.select(d, leds);
-                        u.memory_mut(|m| m.close_popup());
-                    }
-                };
-                if d.blackwidow() {
-                    option("Function keys", (3..=14).collect());
-                    option(
-                        "Number pad",
-                        indices(d).filter(|i| *i > 21 && i % 22 >= 18).collect(),
-                    );
-                    option("Arrow keys", vec![104, 125, 126, 127]);
-                    option("Media controls", (18..=21).collect());
-                }
-                for i in indices(d) {
-                    option(&zone_name(d, &[i]), vec![i]);
-                }
-            });
-        });
-        if d.blackwidow() && action(u, col(128.), "WASD", false, true) {
-            ed.select(d, vec![47, 68, 69, 70])
-        }
-        if d.basilisk() && action(u, col(166.), "Underglow", false, true) {
-            ed.select(d, (2..13).collect())
-        }
-        if action(
-            u,
-            col(140.),
-            if d.blackwidow() {
-                "All keys"
-            } else {
-                "All zones"
-            },
-            false,
-            true,
-        ) {
-            ed.select(d, indices(d).collect())
-        }
+        ed.zone_menu(u, d, header, s);
         let area = at(
             header.left(),
             header.bottom() + 22. * s,
@@ -630,6 +552,110 @@ impl App {
 }
 
 impl Editor {
+    fn zone_menu(&mut self, u: &Ui, d: &Device, header: Rect, s: f32) {
+        let mut groups = choice(
+            u,
+            at(
+                header.right() - 166. * s,
+                header.top(),
+                166. * s,
+                header.height(),
+            ),
+            "groups",
+            if d.blackwidow() {
+                "Key groups"
+            } else {
+                "Zones"
+            },
+            (16. * s).max(12.),
+            WHITE,
+        );
+        groups.rect.min.x = groups.rect.min.x.min(groups.rect.right() - 168.);
+        groups.rect = groups.rect.translate(vec2(0., 5.));
+        #[cfg(feature = "visual-fixtures")]
+        if self.demo && std::env::args().any(|a| a == "--studio-zones") {
+            u.memory_mut(|m| m.open_popup(groups.id.with("menu")));
+        }
+        menu(u, &groups, |u| {
+            ScrollArea::vertical().max_height(300.).show(u, |u| {
+                u.set_min_width(152.);
+                let mut option = |name: &str, leds: Vec<usize>| {
+                    if u.selectable_label(false, name).clicked() {
+                        self.select(d, leds);
+                        u.memory_mut(|m| m.close_popup());
+                    }
+                };
+                if d.blackwidow() {
+                    option("Function keys", (3..=14).collect());
+                    option(
+                        "Number pad",
+                        indices(d).filter(|i| *i > 21 && i % 22 >= 18).collect(),
+                    );
+                    option("Arrow keys", vec![104, 125, 126, 127]);
+                    option("Media controls", (18..=21).collect());
+                } else if d.basilisk() {
+                    option("Underglow", indices(d).skip(2).collect());
+                }
+                for i in indices(d) {
+                    option(&zone_name(d, &[i]), vec![i]);
+                }
+            });
+        });
+    }
+    fn focus_rail(&mut self, u: &Ui, mut inner: Rect, devs: &[Device], s: f32) {
+        // Fixed cells never change their layout when the pointer enters the strip.
+        const PAGE: usize = 7;
+        let mut start = 0;
+        if devs.len() > PAGE {
+            let index = devs
+                .iter()
+                .position(|d| Some(&d.key) == self.focus.as_ref())
+                .unwrap_or(0);
+            start = index / PAGE * PAGE;
+            let arrow = vec2(40. * s, 44. * s);
+            let y = inner.center().y;
+            let left = Rect::from_center_size(pos2(inner.left() + arrow.x * 0.5, y), arrow);
+            let right = Rect::from_center_size(pos2(inner.right() - arrow.x * 0.5, y), arrow);
+            inner = inner.shrink2(vec2(arrow.x + 4. * s, 0.));
+            let last = (devs.len() - 1) / PAGE * PAGE;
+            if icon(u, left, "Previous devices", 0xe76b) {
+                start = start.checked_sub(PAGE).unwrap_or(last);
+                self.focus_device(&devs[start]);
+            } else if icon(u, right, "Next devices", 0xe76c) {
+                start = if start == last { 0 } else { start + PAGE };
+                self.focus_device(&devs[start]);
+            }
+        }
+        let w = inner.width() / devs.len().clamp(1, PAGE) as f32;
+        for (i, d) in devs.iter().skip(start).take(PAGE).enumerate() {
+            let card = at(inner.left() + i as f32 * w, inner.top(), w, inner.height())
+                .shrink2(vec2(3. * s, 0.));
+            let on = Some(&d.key) == self.focus.as_ref();
+            let (a, h, z) = hit(u, card, ("studio device", &d.key), name(d));
+            let p = u.painter();
+            if on {
+                glass(p, card, 16. * s, 0.66, h, PINE)
+            } else {
+                p.rect_filled(card.shrink(z), 16. * s, WHITE.gamma_multiply(h * 0.08));
+            }
+            let ink = if on { ACC } else { mix(MUTED, WHITE, h) };
+            device_glyph(
+                p,
+                card.center() - vec2(0., 15. * s),
+                device_icon(d),
+                27. * s,
+                ink,
+            );
+            let size = (16. * s).max(11.);
+            let tag = shortened(p, SLOTS[slot(d)].2, card.width() - 6., bold(size));
+            center_text(p, card.center() + vec2(0., 19. * s), &tag, size, ink);
+            if a.clicked() && !on {
+                self.focus_device(d);
+            } else if tag != name(d) {
+                a.on_hover_text(name(d));
+            }
+        }
+    }
     fn legend(&mut self, u: &Ui, r: Rect, devs: &[Device], s: f32) {
         let p = u.painter();
         let mut assignments: Vec<_> = devs
@@ -642,7 +668,8 @@ impl Editor {
             .collect();
         assignments
             .sort_by_key(|(d, _, leds)| (leds.len() != 1 || d.pid == BASIC, slot(d) != 2, slot(d)));
-        let w = (r.width() - 50. * s) / 3.;
+        let view_width = (102. * s).max(84.);
+        let w = (r.width() - view_width - 8. * s) / 3.;
         for (i, (d, b, leds)) in assignments.iter().take(3).enumerate() {
             let a = at(r.left() + i as f32 * w, r.top(), w, r.height()).shrink(5. * s);
             let (res, h, _) = hit(u, a, ("legend", i), effect_name(b.effect));
@@ -651,7 +678,15 @@ impl Editor {
             let x = a.left() + 23. * s;
             let y = a.center().y - 11. * s;
             p.circle_filled(pos2(x - 12. * s, y), 3.8 * s, color);
-            title(p, x, y, effect_name(b.effect), (15. * s).max(11.5), color);
+            let size = (15. * s).max(11.5);
+            title(
+                p,
+                x,
+                y,
+                &shortened(p, effect_name(b.effect), a.right() - x, bold(size)),
+                size,
+                color,
+            );
             let caption = format!(
                 "{}  ·  {}",
                 [
@@ -678,34 +713,351 @@ impl Editor {
                 self.select(d, leds.clone())
             }
         }
-        let a = Rect::from_center_size(
-            pos2(r.right() - 21. * s, r.center().y),
-            Vec2::splat(38. * s),
+        let view = at(
+            r.right() - view_width,
+            r.center().y - 18. * s,
+            view_width,
+            36. * s,
         );
-        let (response, h, _) = hit(u, a, "scene assignments", "All assignments");
-        glyph(p, a.center(), 0xe70e, 14., mix(MUTED, WHITE, h));
-        menu(u, &response.on_hover_text("All assignments"), |u| {
-            ScrollArea::vertical().max_height(375.).show(u, |u| {
-                for (d, b, leds) in assignments {
-                    let text = format!(
-                        "{}   ·   {}   ·   {}",
-                        effect_name(b.effect),
-                        SLOTS[slot(d)].2,
-                        zone_name(d, &leds)
+        if action(u, view, "View all", false, true) {
+            self.assignments_open = true;
+        }
+    }
+
+    fn assignments(&mut self, u: &mut Ui, r: Rect, devs: &[Device], s: f32) {
+        let p = u.painter();
+        let back_width = (145. * s).max(116.);
+        let back = at(
+            r.right() - back_width,
+            r.top() + 18. * s,
+            back_width,
+            38. * s,
+        );
+        title(p, r.left(), back.center().y, "Assignments", 22. * s, WHITE);
+        if action(u, back, "Back to desk", false, true)
+            || (u.is_enabled()
+                && !u.memory(|m| m.any_popup_open())
+                && u.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)))
+        {
+            self.assignments_open = false;
+        }
+        let rows: Vec<_> = devs
+            .iter()
+            .flat_map(|d| {
+                groups(d, &self.work.set.devices[&d.key])
+                    .into_iter()
+                    .map(move |(b, leds)| (d, b.effect, leds))
+            })
+            .collect();
+        let w = r.width() - 16.;
+        let cols = [r.left() + 16. * s, r.left() + w * 0.39, r.left() + w * 0.65];
+        for (x, name) in cols.into_iter().zip(["Device", "Zone", "Effect"]) {
+            title(p, x, r.top() + 89. * s, name, (14. * s).max(11.), MUTED);
+        }
+        let list = at(
+            r.left(),
+            r.top() + 112. * s,
+            r.width(),
+            r.height() - 131. * s,
+        );
+        p.hline(r.x_range(), list.top() - 4. * s, Stroke::new(1_f32, LINE));
+        let mut child = u.new_child(UiBuilder::new().id_salt("scene assignments").max_rect(list));
+        child.spacing_mut().item_spacing.y = 4. * s;
+        let height = 51. * s;
+        ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show_rows(&mut child, height, rows.len(), |u, range| {
+                for i in range {
+                    let (d, effect, leds) = &rows[i];
+                    let (_, row) = u.allocate_space(vec2(w, height));
+                    let selected =
+                        self.selection.len() == 1 && self.selection.get(&d.key) == Some(leds);
+                    let zone = zone_name(d, leds);
+                    let text = format!("{} · {} · {}", name(d), zone, effect_name(*effect));
+                    let (res, hover, press) = hit(u, row, ("assignment", &d.key, leds[0]), &text);
+                    let p = u.painter();
+                    let ink = if selected { ACC } else { WHITE };
+                    let face = row.shrink(press);
+                    p.rect_filled(face, 10., C::from_black_alpha(58));
+                    p.rect_filled(
+                        face,
+                        10.,
+                        ink.gamma_multiply(if selected { 0.13 } else { 0.025 } + hover * 0.09),
                     );
-                    if u.selectable_label(false, text).clicked() {
-                        self.select(d, leds);
-                        u.memory_mut(|m| m.close_popup());
+                    if selected {
+                        border(p, face, 10., ACC.gamma_multiply(0.56));
+                    }
+                    let y = row.center().y;
+                    let font = (15. * s).max(12.);
+                    device_glyph(p, pos2(cols[0] + 10. * s, y), device_icon(d), 19. * s, ink);
+                    effect_glyph(p, pos2(cols[2] + 10. * s, y), *effect, 17. * s, ICE);
+                    for (l, end, text, color) in [
+                        (cols[0] + 32. * s, cols[1], name(d), ink),
+                        (cols[1], cols[2], zone.as_str(), WHITE),
+                        (
+                            cols[2] + 31. * s,
+                            row.right() - 28. * s,
+                            effect_name(*effect),
+                            ICE,
+                        ),
+                    ] {
+                        title(
+                            p,
+                            l,
+                            y,
+                            &shortened(p, text, end - l - 8. * s, bold(font)),
+                            font,
+                            color,
+                        );
+                    }
+                    glyph(
+                        p,
+                        pos2(row.right() - 16. * s, y),
+                        0xe76c,
+                        11. * s,
+                        mix(MUTED, WHITE, hover),
+                    );
+                    if res.on_hover_text(text).clicked() {
+                        self.select(d, leds.clone());
                     }
                 }
             });
-        });
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hover_keeps_the_device_strip_fixed_and_overflow_devices_are_reachable() {
+        let mut devices = demo_devices();
+        let mut ed = Editor::default();
+        ed.focus_device(&devices[0]);
+        ed.select(&devices[0], vec![68]);
+        let ctx = Context::default();
+        setup(&ctx);
+        let rail = at(24., 40., 1001., 90.);
+        let mut draw = |devs: &[Device], pos: Pos2, click: bool| {
+            let mut events = vec![Event::PointerMoved(pos)];
+            if click {
+                for pressed in [true, false] {
+                    events.push(Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: PointerButton::Primary,
+                        modifiers: Modifiers::NONE,
+                    });
+                }
+            }
+            let mut id = Id::NULL;
+            let _ = ctx.run(
+                RawInput {
+                    events,
+                    screen_rect: Some(at(0., 0., 1100., 250.)),
+                    ..Default::default()
+                },
+                |ctx| {
+                    CentralPanel::default().show(ctx, |u| {
+                        id = u.id().with(("studio device", &devs[0].key));
+                        ed.focus_rail(u, rail, devs, 1.);
+                    });
+                },
+            );
+            (
+                ctx.read_response(id).map(|r| r.rect),
+                ed.focus.clone(),
+                ed.selection.clone(),
+            )
+        };
+        let original = draw(&devices, pos2(80., 10.), false);
+        assert!(original.0.is_some());
+        for y in [41., 85., 129., 131., 86., 40., 20.] {
+            assert_eq!(draw(&devices, pos2(80., y), false), original);
+        }
+        assert_eq!(draw(&devices, pos2(80., 68.), true), original);
+        let mut extra = devices[0].clone();
+        extra.key = "second keyboard".into();
+        devices.push(extra);
+        draw(&devices, pos2(80., 10.), false);
+        let next = draw(&devices, rail.right_center() - vec2(20., 0.), true);
+        assert_eq!(next.1.as_ref(), Some(&devices[7].key));
+        let prev = draw(&devices, rail.left_center() + vec2(20., 0.), true);
+        assert_eq!(prev.1.as_ref(), Some(&devices[0].key));
+    }
+
+    #[test]
+    fn view_all_selects_a_zone_without_a_popup_or_editing_the_scene() {
+        let devices = demo_devices();
+        let ctx = Context::default();
+        setup(&ctx);
+        let r = at(16., 16., 650., 510.);
+        let mut ed = Editor {
+            work: example(&devices),
+            ..Default::default()
+        };
+        ed.select(&devices[1], vec![0]);
+        let draw = |ed: &mut Editor, click: Option<Pos2>| {
+            let mut events = Vec::new();
+            if let Some(pos) = click {
+                events.push(Event::PointerMoved(pos));
+                for pressed in [true, false] {
+                    events.push(Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: PointerButton::Primary,
+                        modifiers: Modifiers::NONE,
+                    });
+                }
+            }
+            let _ = ctx.run(
+                RawInput {
+                    events,
+                    screen_rect: Some(r.expand(16.)),
+                    ..Default::default()
+                },
+                |ctx| {
+                    CentralPanel::default().show(ctx, |u| {
+                        if ed.assignments_open {
+                            ed.assignments(u, r, &devices, 0.75);
+                        } else {
+                            ed.legend(
+                                u,
+                                at(r.left(), r.bottom() - 68., r.width(), 68.),
+                                &devices,
+                                0.75,
+                            );
+                        }
+                    });
+                },
+            );
+        };
+        draw(&mut ed, None);
+        draw(&mut ed, Some(r.max - vec2(42., 34.)));
+        assert!(ed.assignments_open);
+        assert!(!ctx.memory(|m| m.any_popup_open()));
+        draw(&mut ed, None);
+        draw(&mut ed, Some(r.min + vec2(126., 104.)));
+        assert_eq!(
+            ed.selection,
+            Selection::from([(devices[0].key.clone(), vec![68])])
+        );
+        assert!(!ed.assignments_open);
+        assert!(!ed.work.dirty);
+    }
+
+    #[test]
+    fn mouse_zones_menu_selects_the_strip_and_drag_selects_wheel_and_logo() {
+        let devs = demo_devices();
+        let mouse = &devs[1];
+        let mut ed = Editor {
+            work: example(&devs),
+            ..Default::default()
+        };
+        ed.focus_device(mouse);
+        let ctx = Context::default();
+        setup(&ctx);
+        let header = at(16., 16., 480., 44.);
+        let area = at(16., 80., 480., 310.);
+        let frame = |ed: &mut Editor, events| {
+            let _ = ctx.run(
+                RawInput {
+                    events,
+                    screen_rect: Some(at(0., 0., 512., 460.)),
+                    ..Default::default()
+                },
+                |ctx| {
+                    CentralPanel::default().show(ctx, |u| {
+                        ed.zone_menu(u, mouse, header, 1.);
+                        let mut canvas = Drawing::new(u, area);
+                        canvas.device(ed, mouse, 1, area, 0.);
+                        canvas.select(u, ed, &devs);
+                    });
+                },
+            );
+        };
+        let press = |pos, pressed| Event::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        let click = |ed: &mut Editor, pos| {
+            frame(ed, vec![Event::PointerMoved(pos), press(pos, true)]);
+            frame(ed, vec![press(pos, false)]);
+            frame(ed, vec![]);
+        };
+        frame(&mut ed, vec![]);
+        click(&mut ed, pos2(410., 38.));
+        assert!(ctx.memory(|m| m.any_popup_open()));
+        click(&mut ed, pos2(385., 82.));
+        assert!(!ctx.memory(|m| m.any_popup_open()));
+        assert_eq!(ed.selection[&mouse.key], (2..13).collect::<Vec<_>>());
+
+        let wheel = area.center() - vec2(0., 72.);
+        let logo = area.center() + vec2(0., 52.);
+        frame(
+            &mut ed,
+            vec![Event::PointerMoved(wheel), press(wheel, true)],
+        );
+        frame(&mut ed, vec![Event::PointerMoved(logo)]);
+        frame(&mut ed, vec![press(logo, false)]);
+        assert_eq!(ed.selection[&mouse.key], [0, 1]);
+        assert!(!ed.work.dirty);
+    }
+
+    #[test]
+    fn ctrl_a_selects_the_visible_canvas_and_leaves_popups_alone() {
+        let devs = demo_devices();
+        let mut ed = Editor {
+            work: example(&devs),
+            ..Default::default()
+        };
+        let ctx = Context::default();
+        let press = |ed: &mut Editor, popup: bool| {
+            let modifiers = Modifiers::CTRL | Modifiers::COMMAND;
+            let input = RawInput {
+                modifiers,
+                events: vec![Event::Key {
+                    key: Key::A,
+                    physical_key: Some(Key::A),
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                CentralPanel::default().show(ctx, |u| {
+                    if popup {
+                        u.memory_mut(|m| m.open_popup(Id::new("color picker")));
+                    }
+                    ed.select_all_shortcut(u, &devs);
+                    assert_eq!(u.input(|i| i.key_pressed(Key::A)), popup);
+                    if popup {
+                        u.memory_mut(|m| m.close_popup());
+                    }
+                });
+            });
+        };
+        for d in &devs {
+            ed.focus_device(d);
+            let first = indices(d).next().unwrap();
+            ed.select(d, vec![first]);
+            press(&mut ed, true);
+            assert_eq!(ed.selection[&d.key], [first]);
+            press(&mut ed, false);
+            assert_eq!(ed.selection.len(), 1);
+            assert_eq!(ed.selection[&d.key], indices(d).collect::<Vec<_>>());
+        }
+        ed.focus = None;
+        press(&mut ed, false);
+        for d in &devs {
+            assert_eq!(ed.selection[&d.key], indices(d).collect::<Vec<_>>());
+        }
+        assert!(ed.undo.is_empty());
+        assert!(!ed.work.dirty);
+    }
 
     #[test]
     fn all_reported_zones_are_reachable_and_drag_selects_adjacent_keys() {
@@ -717,10 +1069,11 @@ mod tests {
         let ctx = Context::default();
         setup(&ctx);
         let r = at(16., 16., 592., 185.);
-        let mut run = |events: Vec<Event>| {
+        let run = |ed: &mut Editor, events: Vec<Event>, modifiers| {
             let _ = ctx.run(
                 RawInput {
                     events,
+                    modifiers,
                     screen_rect: Some(r.expand(16.)),
                     ..Default::default()
                 },
@@ -729,12 +1082,12 @@ mod tests {
                         let mut canvas = Drawing::new(u, r);
                         for (id, d) in devs.iter().enumerate().rev() {
                             canvas.targets.clear();
-                            canvas.device(&ed, d, id, r, 0.);
+                            canvas.device(ed, d, id, r, 0.);
                             let actual: BTreeSet<_> =
                                 canvas.targets.iter().filter_map(|z| z.zone).collect();
                             assert_eq!(actual, indices(d).collect());
                         }
-                        canvas.select(u, &mut ed, &devs);
+                        canvas.select(u, ed, &devs);
                     });
                 },
             );
@@ -748,16 +1101,39 @@ mod tests {
                 .center()
                 + vec2(3., 1.)
         };
-        let button = |i, pressed| Event::PointerButton {
+        let button = |i, pressed, modifiers| Event::PointerButton {
             pos: point(i),
             pressed,
             button: PointerButton::Primary,
-            modifiers: Modifiers::NONE,
+            modifiers,
         };
-        run(vec![]);
-        run(vec![Event::PointerMoved(point(68)), button(68, true)]);
-        run(vec![Event::PointerMoved(point(70))]);
-        run(vec![button(70, false)]);
+        let none = Modifiers::NONE;
+        ed.focus_device(&devs[0]);
+        run(&mut ed, vec![], none);
+        run(
+            &mut ed,
+            vec![Event::PointerMoved(point(68)), button(68, true, none)],
+            none,
+        );
+        run(&mut ed, vec![Event::PointerMoved(point(70))], none);
+        run(&mut ed, vec![button(70, false, none)], none);
         assert_eq!(ed.selection[&devs[0].key], vec![68, 69, 70]);
+        // Drag A through D, then Ctrl-click W to build the four-key selection.
+        let w = art::tiles()
+            .iter()
+            .find(|key| key.label == "W")
+            .unwrap()
+            .index;
+        let ctrl = Modifiers::CTRL;
+        run(
+            &mut ed,
+            vec![
+                Event::PointerMoved(point(w)),
+                button(w, true, ctrl),
+                button(w, false, ctrl),
+            ],
+            ctrl,
+        );
+        assert_eq!(ed.selection[&devs[0].key], [68, 69, 70, w]);
     }
 }

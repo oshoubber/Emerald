@@ -21,6 +21,12 @@ fn main() -> eframe::Result {
     if let Some(pause) = windows::razer_services::helper_request() {
         std::process::exit(windows::razer_services::change(pause));
     }
+    if std::env::args_os()
+        .skip(1)
+        .eq([std::ffi::OsString::from("--extend-razer-pause")])
+    {
+        std::process::exit(i32::from(windows::razer_services::extend_pause().is_err()));
+    }
     if std::env::args().any(|v| v == "--inspect") {
         match hardware::discover() {
             Ok(all) => {

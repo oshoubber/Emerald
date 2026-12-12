@@ -4,10 +4,25 @@ fn visible_motion(aurora: bool, symbol: bool, active: bool, reduced: bool) -> bo
     (aurora || symbol) && active && !reduced
 }
 
-fn idle_delay(aurora: bool, predicted: f32) -> Duration {
+fn smooth_idle(focused: bool, aurora: bool, model: bool, flat_preview: bool) -> bool {
+    focused && !flat_preview && (model || aurora)
+}
+
+#[test]
+fn preview_pacing_preserves_focused_3d_motion() {
+    for aurora in [false, true] {
+        assert!(smooth_idle(true, aurora, true, false));
+        assert!(!smooth_idle(false, aurora, true, false));
+        assert!(!smooth_idle(true, aurora, false, true));
+    }
+    assert!(smooth_idle(true, true, false, false));
+    assert!(!smooth_idle(true, false, false, false));
+}
+
+fn idle_delay(smooth: bool, predicted: f32) -> Duration {
     // egui 0.31 subtracts predicted_dt from every delayed repaint. Without
     // compensation its 16.67 ms default turns a 16 ms request into zero.
-    let target = Duration::from_micros(if aurora { 16_667 } else { 33_333 });
+    let target = Duration::from_micros(if smooth { 16_667 } else { 33_333 });
     target + Duration::try_from_secs_f32(predicted).unwrap_or_default()
 }
 
@@ -36,6 +51,20 @@ fn background_toggle_does_not_pause_sparkles() {
     assert!(!visible_motion(true, true, true, true));
 }
 impl App {
+    // Both views use the same model. A still releases its geometry after baking.
+    fn sync_preview(&mut self, frame: &eframe::Frame) {
+        let Some(gl) = frame.gl() else { return };
+        if self.preview_available && self.hologram.is_none() && self.page == Page::Devices {
+            match crate::graphics::hologram::Renderer::new(gl) {
+                Ok(renderer) => self.hologram = Some(renderer),
+                Err(error) => {
+                    self.preview_available = false;
+                    eprintln!("3D preview unavailable: {error}");
+                }
+            }
+        }
+    }
+
     pub(super) fn fade(&self, u: &mut Ui, now: f64) {
         if !self.reduced {
             let t = ((now - self.intro) / 0.255).clamp(0., 1.) as f32;
@@ -47,6 +76,12 @@ impl App {
     }
 }
 impl eframe::App for App {
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        // The window is already cleared before painting. Reuse that black
+        // base rather than filling the whole panel again.
+        [0., 0., 0., 1.]
+    }
+
     fn raw_input_hook(&mut self, _ctx: &Context, input: &mut egui::RawInput) {
         // egui uses the hardware limit as its text atlas row width. Compact
         // rows pack mixed text sizes better. Custom GL surfaces are independent.
@@ -55,7 +90,7 @@ impl eframe::App for App {
         }
     }
 
-    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         let now = ctx.input(|i| i.time);
         self.events(ctx, now);
         if ctx.input(|i| i.viewport().close_requested()) {
@@ -71,6 +106,7 @@ impl eframe::App for App {
             return;
         }
         tray::frame();
+        self.sync_preview(frame);
         self.reduced = self.sys_reduce;
         let symbol = self.page == Page::Devices
             && !matches!(self.tab, Tab::Keys | Tab::Customize)
@@ -94,9 +130,21 @@ impl eframe::App for App {
         }
         if visible_motion(self.prefs.continuous, symbol, active, self.reduced) {
             self.phase += ctx.input(|i| i.unstable_dt.min(0.06));
-            // Slow twinkles need fewer idle repaints. Input and transitions still repaint immediately.
+            let floating_model = symbol
+                && self.hologram.is_some()
+                && self.devices.iter().any(|d| {
+                    d.key == self.device
+                        && crate::graphics::products::Product::identify(d).is_some()
+                });
+            // Only idle animation is paced here. Input, camera drags and
+            // transitions continue to request immediate repaints.
             ctx.request_repaint_after(idle_delay(
-                self.prefs.continuous && (focused || motion_test),
+                smooth_idle(
+                    focused || motion_test,
+                    self.prefs.continuous,
+                    floating_model,
+                    self.prefs.flat_preview && self.page == Page::Devices,
+                ),
                 ctx.input(|i| i.predicted_dt),
             ));
         }
@@ -104,40 +152,36 @@ impl eframe::App for App {
         if ctx.style().animation_time != duration {
             ctx.style_mut(|s| s.animation_time = duration);
         }
-        CentralPanel::default()
-            .frame(Frame::NONE.fill(C::BLACK))
-            .show(ctx, |u| {
-                let r = u.max_rect();
-                let p = u.painter().clone();
-                if let Some(stage) = &self.stage {
-                    if self.prefs.continuous {
-                        stage.draw(&p, r, self.phase);
-                    } else {
-                        stage.black(&p, r);
-                    }
-                }
-                let border_size = if r.width() < 1000. { 18. } else { 30. };
-                self.header(u, r, now);
-                let w = (r.width() - 2. * border_size).min(1500.);
-                let h = (r.height() - 106.).min(965.);
-                let body = Rect::from_center_size(
-                    r.center() + vec2(0., 37.),
-                    vec2(w.max(824.), h.max(485.)),
-                );
-                let mut content = u.new_child(UiBuilder::new().id_salt(self.page).max_rect(body));
-                if self.page == Page::Devices {
-                    self.devices_panel(&mut content, body, now);
-                } else if self.page == Page::Studio {
-                    self.fade(&mut content, now);
-                    self.studio_panel(&mut content, body, now);
+        CentralPanel::default().frame(Frame::NONE).show(ctx, |u| {
+            let r = u.max_rect();
+            let p = u.painter().clone();
+            if let Some(stage) = &self.stage {
+                if self.prefs.continuous {
+                    stage.draw(&p, r, self.phase);
                 } else {
-                    self.fade(&mut content, now);
-                    self.library(&mut content, body);
+                    stage.black(&p, r);
                 }
-                if !ctx.input(|i| i.viewport().maximized.unwrap_or(false)) && !self.native_shell {
-                    edges(u, r);
-                }
-            });
+            }
+            let border_size = if r.width() < 1000. { 18. } else { 30. };
+            self.header(u, r, now);
+            let w = (r.width() - 2. * border_size).min(1500.);
+            let h = (r.height() - 106.).min(965.);
+            let body =
+                Rect::from_center_size(r.center() + vec2(0., 37.), vec2(w.max(824.), h.max(485.)));
+            let mut content = u.new_child(UiBuilder::new().id_salt(self.page).max_rect(body));
+            if self.page == Page::Devices {
+                self.devices_panel(&mut content, body, now);
+            } else if self.page == Page::Studio {
+                self.fade(&mut content, now);
+                self.studio_panel(&mut content, body, now);
+            } else {
+                self.fade(&mut content, now);
+                self.library(&mut content, body);
+            }
+            if !ctx.input(|i| i.viewport().maximized.unwrap_or(false)) && !self.native_shell {
+                edges(u, r);
+            }
+        });
         self.overlay_panel(ctx);
         self.complete_lighting_preflight(ctx);
         // Preview every frame. Commit the final finish once, after dragging.
@@ -173,7 +217,11 @@ impl eframe::App for App {
         tray::set_writing(self.writing);
         // Save a frame from the actual renderer for local verification only on request.
         if let Some(path) = self.capture.clone() {
-            if !self.capture_sent && !self.busy && now - self.intro > 1.2 {
+            #[cfg(feature = "visual-fixtures")]
+            let sampling = self.snapshot_mode && visual_sample(now, &path);
+            #[cfg(not(feature = "visual-fixtures"))]
+            let sampling = false;
+            if !sampling && !self.capture_sent && !self.busy && now - self.intro > 1.2 {
                 ctx.send_viewport_cmd(ViewportCommand::Screenshot(egui::UserData::default()));
                 self.capture_sent = true;
             }
@@ -202,6 +250,12 @@ impl eframe::App for App {
                         && later != path
                         && std::env::var_os("EMERALD_CAPTURE_ALL").is_none()
                     {
+                        #[cfg(feature = "visual-fixtures")]
+                        if self.snapshot_mode
+                            && std::env::args().any(|arg| arg == "--switch-preview")
+                        {
+                            self.prefs.flat_preview = !self.prefs.flat_preview;
+                        }
                         self.capture = Some(later);
                         self.capture_sent = false;
                         self.intro = now - 0.3;
@@ -231,10 +285,36 @@ impl eframe::App for App {
         self.keyboard_runtime = Default::default();
         self.stop_wave_streams();
         self.runtime = None;
+        if let (Some(hologram), Some(gl)) = (self.hologram.take(), gl) {
+            hologram.destroy(gl);
+        }
         if let (Some(stage), Some(gl)) = (self.stage.take(), gl) {
             stage.destroy(gl);
         }
     }
+}
+
+#[cfg(feature = "visual-fixtures")]
+fn visual_sample(now: f64, path: &std::path::Path) -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ENABLED.get_or_init(|| std::env::args().any(|a| a == "--visual-benchmark")) {
+        return false;
+    }
+    thread_local! { static TIMES: std::cell::RefCell<Vec<f64>> = const { std::cell::RefCell::new(Vec::new()) }; }
+    TIMES.with_borrow_mut(|times| {
+        if now < 8. {
+            if now >= 2. {
+                times.push(now);
+            }
+            return true;
+        }
+        if times.len() > 1 {
+            let rate = (times.len() - 1) as f64 / (times.last().unwrap() - times[0]);
+            let _ = std::fs::write(path.with_extension("fps"), format!("{rate:.2}"));
+            times.clear();
+        }
+        false
+    })
 }
 
 // No sampling, file access or allocations during ordinary launches.

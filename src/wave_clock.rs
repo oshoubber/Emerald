@@ -202,6 +202,7 @@ impl Clock {
                 ..Default::default()
             };
             Some(std::sync::Arc::new(Scene {
+                layers: vec![],
                 name: String::new(),
                 leds: vec![brush; d.led_count().max(1)],
             }))

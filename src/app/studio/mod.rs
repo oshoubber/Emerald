@@ -4,6 +4,8 @@ use crate::storage::SceneSet;
 use std::{collections::BTreeSet, sync::Arc};
 mod controls;
 mod diagram;
+mod layers;
+mod preview;
 mod scenes;
 mod zones;
 
@@ -82,7 +84,8 @@ fn zone_name(d: &Device, leds: &[usize]) -> String {
 fn groups(d: &Device, scene: &Scene) -> Vec<(Brush, Vec<usize>)> {
     let mut groups: Vec<(Brush, Vec<usize>)> = vec![];
     for i in indices(d) {
-        if let Some(&b) = scene.leds.get(i) {
+        if i < scene.leds.len() {
+            let b = *scene.top(i);
             match groups.iter_mut().find(|(s, _)| *s == b) {
                 Some((_, list)) => list.push(i),
                 None => groups.push((b, vec![i])),
@@ -161,6 +164,7 @@ fn seed(d: &Device, draft: Option<&Draft>, example: bool) -> Scene {
             }
         }
         return Scene {
+            layers: vec![],
             name: "Night shift".into(),
             leds,
         };
@@ -176,6 +180,7 @@ fn seed(d: &Device, draft: Option<&Draft>, example: bool) -> Scene {
             && colors.len() == n
         {
             return Scene {
+                layers: vec![],
                 name: String::new(),
                 leds: colors
                     .iter()
@@ -211,6 +216,7 @@ fn seed(d: &Device, draft: Option<&Draft>, example: bool) -> Scene {
         leds[i] = b;
     }
     Scene {
+        layers: vec![],
         name: String::new(),
         leds,
     }
@@ -250,13 +256,14 @@ pub(super) struct Editor {
     selection: Selection,
     initialized: bool,
     focus: Option<String>,
+    assignments_open: bool,
     drag: Option<Selection>,
     pointer_edit: bool,
-    playback: Option<f64>,
+    active_layer: BTreeMap<String, usize>,
+    stack: layers::Stack,
+    playback: preview::Playback,
     clipboard: Option<Brush>,
-    review: BTreeSet<String>,
     delete: Option<usize>,
-    pub(super) applying: bool,
     demo: bool,
 }
 impl Editor {
@@ -269,7 +276,10 @@ impl Editor {
     }
     fn replace(&mut self, work: Work) {
         self.checkpoint();
+        self.stack = Default::default();
+        self.assignments_open = false;
         self.work = work;
+        self.active_layer.clear();
     }
     fn undo(&mut self, redo: bool) {
         let (from, to) = if redo {
@@ -278,20 +288,109 @@ impl Editor {
             (&mut self.undo, &mut self.redo)
         };
         if let Some(w) = from.pop() {
+            self.stack = Default::default();
+            self.active_layer.clear();
             to.push(std::mem::replace(&mut self.work, w));
         }
     }
     fn select(&mut self, d: &Device, leds: Vec<usize>) {
+        self.stack = Default::default();
         self.initialized = true;
+        self.assignments_open = false;
+        self.active_layer.clear();
+        if let Some(index) = self.work.set.devices.get(&d.key).and_then(|scene| {
+            scene
+                .layers
+                .iter()
+                .rposition(|layer| !layer.hidden && layers::mask_matches(layer, &leds))
+        }) {
+            self.active_layer.insert(d.key.clone(), index);
+            self.stack.reveal = true;
+        }
         self.selection = Selection::from([(d.key.clone(), leds)]);
         if self.focus.is_some() {
             self.focus = Some(d.key.clone())
         }
     }
+    fn select_all(&mut self, devs: &[Device]) {
+        if let Some(key) = &self.focus {
+            if let Some(d) = devs.iter().find(|d| &d.key == key) {
+                self.select(d, indices(d).collect());
+            }
+        } else {
+            self.stack = Default::default();
+            self.active_layer.clear();
+            self.selection = devs
+                .iter()
+                .map(|d| (d.key.clone(), indices(d).collect()))
+                .collect();
+        }
+    }
+    fn select_all_shortcut(&mut self, u: &Ui, devs: &[Device]) {
+        if u.is_enabled()
+            && !self.assignments_open
+            && !u.memory(|m| m.any_popup_open())
+            && u.input_mut(|i| {
+                i.focused
+                    && !i.pointer.primary_down()
+                    && !i.modifiers.alt
+                    && !i.modifiers.shift
+                    && i.consume_key(Modifiers::CTRL, Key::A)
+            })
+        {
+            self.select_all(devs);
+        }
+    }
+    fn focus_device(&mut self, d: &Device) {
+        self.drag = None;
+        self.assignments_open = false;
+        self.stack = Default::default();
+        if self.selection.get(&d.key).is_none_or(Vec::is_empty) {
+            self.select(d, indices(d).collect());
+        } else {
+            self.selection.retain(|key, _| key == &d.key);
+            self.active_layer.retain(|key, _| key == &d.key);
+        }
+        self.focus = Some(d.key.clone());
+        self.initialized = true;
+    }
+    fn sync_view(&mut self, devs: &[Device], preferred: &str) {
+        self.selection
+            .retain(|key, _| devs.iter().any(|d| d.key == *key));
+        if self.initialized
+            && self
+                .focus
+                .as_ref()
+                .is_none_or(|key| devs.iter().any(|d| d.key == *key))
+        {
+            return;
+        }
+        // Keep an explicit Desk view until the user leaves Studio. If a focused
+        // device goes to sleep, keep Focus usable on the remaining devices.
+        if let Some(d) = devs
+            .iter()
+            .find(|d| d.key == preferred)
+            .or_else(|| devs.iter().find(|d| self.selection.contains_key(&d.key)))
+            .or_else(|| devs.first())
+        {
+            self.focus_device(d);
+        } else {
+            self.focus = None;
+            self.initialized = false;
+        }
+    }
     fn brush(&self) -> Option<(Brush, bool)> {
         let mut all = self.selection.iter().flat_map(|(key, leds)| {
-            leds.iter()
-                .filter_map(|i| self.work.set.devices.get(key)?.leds.get(*i).copied())
+            let scene = self.work.set.devices.get(key);
+            let layer = self.active_index(key);
+            leds.iter().filter_map(move |i| {
+                let s = scene?;
+                Some(if let Some(index) = layer {
+                    s.layers[index].brush
+                } else {
+                    *s.leds.get(*i)?
+                })
+            })
         });
         let first = all.next()?;
         Some((first, all.any(|b| b != first)))
@@ -307,9 +406,24 @@ impl Editor {
         for (key, list) in &self.selection {
             if let Some(scene) = self.work.set.devices.get_mut(key) {
                 let scene = Arc::make_mut(scene);
-                for &i in list {
-                    if let Some(brush) = scene.leds.get_mut(i) {
-                        edit(brush);
+                if let Some(&i) = self.active_layer.get(key)
+                    && let Some(layer) = scene
+                        .layers
+                        .get_mut(i)
+                        .filter(|l| layers::mask_matches(l, list))
+                {
+                    let previous = layer.brush.effect;
+                    edit(&mut layer.brush);
+                    if previous != layer.brush.effect
+                        && layer.blend == layers::default_blend(previous)
+                    {
+                        layer.blend = layers::default_blend(layer.brush.effect);
+                    }
+                } else {
+                    for &i in list {
+                        if let Some(brush) = scene.leds.get_mut(i) {
+                            edit(brush);
+                        }
                     }
                 }
                 self.work.included.insert(key.clone());
@@ -323,7 +437,7 @@ fn command(d: &Device, scene: &Arc<Scene>) -> Option<Change> {
     if !supported(d) {
         return None;
     }
-    let op = if d.pid == BASIC && scene.leds.len() == 1 {
+    let op = if d.pid == BASIC && scene.leds.len() == 1 && scene.layers.is_empty() {
         let b = scene.leds[0];
         if b.speed != 50 && crate::hardware::wave::adjustable(d, b.effect) {
             Change::PacedEffect(b.effect, b.color, b.speed)
@@ -336,7 +450,7 @@ fn command(d: &Device, scene: &Arc<Scene>) -> Option<Change> {
     service::valid(d, &op).then_some(op)
 }
 
-fn demo_devices() -> Vec<Device> {
+pub(super) fn demo_devices() -> Vec<Device> {
     SLOTS
         .iter()
         .map(|&(pid, kind, label)| Device {
@@ -344,7 +458,22 @@ fn demo_devices() -> Vec<Device> {
             name: label.into(),
             kind,
             pid,
-            effects: vec![Effect::Wave, Effect::Static, Effect::Breathing, Effect::Off],
+            effects: if pid == BASIC {
+                vec![
+                    Effect::Spectrum,
+                    Effect::Static,
+                    Effect::Breathing,
+                    Effect::Off,
+                ]
+            } else {
+                vec![
+                    Effect::Wave,
+                    Effect::Spectrum,
+                    Effect::Static,
+                    Effect::Breathing,
+                    Effect::Off,
+                ]
+            },
             ..Default::default()
         })
         .collect()
@@ -360,6 +489,18 @@ fn example(devs: &[Device]) -> Work {
 }
 
 impl App {
+    pub(super) fn enter_studio(&mut self) {
+        let devs = self.studio_devices();
+        self.studio.initialized = false;
+        self.studio.sync_view(
+            &devs,
+            if self.page == Page::Devices {
+                &self.device
+            } else {
+                ""
+            },
+        );
+    }
     pub(super) fn studio_snapshot(&mut self, ctx: &Context) {
         if self.capture.is_none() || self.studio.demo {
             return;
@@ -372,6 +513,14 @@ impl App {
         let devices = demo_devices();
         self.studio.demo = true;
         self.studio.work = example(&devices);
+        #[cfg(feature = "visual-fixtures")]
+        if std::env::args().any(|a| a == "--studio-stopped") {
+            self.studio.playback = preview::Playback::Stopped(0.37);
+        }
+        #[cfg(feature = "visual-fixtures")]
+        if std::env::args().any(|a| a == "--studio-default") {
+            return;
+        }
         if std::env::args().any(|a| a == "--studio-rainbow") {
             for d in devices.iter().filter(|d| d.pid != BASIC) {
                 let scene = self.studio.work.set.devices.get_mut(&d.key).unwrap();
@@ -381,6 +530,23 @@ impl App {
                     ..Default::default()
                 });
             }
+        }
+        #[cfg(feature = "visual-fixtures")]
+        if std::env::args().any(|a| a == "--studio-seven") {
+            self.studio.seven_snapshot(&devices[1]);
+            if focus {
+                self.studio.focus_device(&devices[1]);
+                ctx.data_mut(|data| data.insert_temp(Id::new("preview layers"), true));
+            }
+            return;
+        }
+        #[cfg(feature = "visual-fixtures")]
+        if std::env::args().any(|a| a == "--studio-layers") {
+            self.studio.layers_snapshot(&devices[0], ctx);
+            if focus {
+                self.studio.focus = Some(devices[0].key.clone());
+            }
+            return;
         }
         if focus {
             let d = std::env::args()
@@ -392,6 +558,11 @@ impl App {
                 .select(d, vec![if d.blackwidow() { 68 } else { 0 }]);
         } else {
             self.studio.select(&devices[1], vec![0]);
+            #[cfg(feature = "visual-fixtures")]
+            {
+                self.studio.assignments_open =
+                    std::env::args().any(|a| a == "--studio-assignments");
+            }
             if std::env::args().any(|a| a == "--studio-picker") {
                 self.studio.paint(
                     Brush {
@@ -453,21 +624,9 @@ impl App {
         if ed.work.set.name.is_empty() {
             ed.work.set.name = "My scene".into()
         }
-        ed.selection
-            .retain(|key, _| devs.iter().any(|d| d.key == *key));
-        if !devs.iter().any(|d| Some(&d.key) == ed.focus.as_ref()) {
-            ed.focus = None
-        }
-        if !ed.initialized
-            && let Some(d) = devs
-                .iter()
-                .find(|d| d.key == self.device)
-                .or_else(|| devs.first())
-        {
-            ed.select(d, indices(d).collect());
-        }
+        ed.sync_view(&devs, &self.device);
         let header = at(body.left(), body.top() + 4. * s, body.width(), 62. * s);
-        self.studio_toolbar(u, header, s, now, !devs.is_empty());
+        self.studio_toolbar(u, header, s, !devs.is_empty());
         let r = Rect::from_min_max(
             pos2(body.left(), header.bottom() + 20. * s),
             body.max - vec2(0., 18. * s),
@@ -497,10 +656,10 @@ impl App {
                 ed.work.included.remove(&d.key);
             }
         }
-        let t = ed.playback.map_or(0.37, |start| now - start);
-        if ed.playback.is_some() && u.input(|i| i.focused) {
-            u.ctx().request_repaint_after(Duration::from_millis(48));
+        if self.overlay.is_none() {
+            ed.select_all_shortcut(u, &devs);
         }
+        let t = ed.preview_time(u, &devs, now, self.reduced);
         if ed.focus.is_some() {
             self.studio_focus(u, r, &devs, s, t);
         } else {
@@ -510,7 +669,7 @@ impl App {
             self.studio.pointer_edit = false
         }
     }
-    fn studio_toolbar(&mut self, u: &Ui, r: Rect, s: f32, now: f64, ready: bool) {
+    fn studio_toolbar(&mut self, u: &Ui, r: Rect, s: f32, ready: bool) {
         let p = u.painter();
         let y = r.center().y;
         title(p, r.left(), y, "Lighting Studio", 31. * s, WHITE);
@@ -522,21 +681,21 @@ impl App {
             a
         };
         let ed = &mut self.studio;
-        let apply = action(u, next(170.), "Apply scene", true, ready && !self.busy);
-        let running = ed.playback.is_some();
-        let pre = next(148.);
-        if action(
-            u,
-            pre,
-            if running { "Stop" } else { "Preview" },
-            false,
-            ready,
-        ) {
-            ed.playback = (!running).then_some(now);
-        }
-        u.interact(pre, u.id().with("preview note"), Sense::hover())
-            .on_hover_text("Simulate motion, input and audio on screen.");
-        let save = action(u, next(132.), "Save", false, ready && !self.read_only);
+        let slot = next(170.);
+        let status = self
+            .batch
+            .as_ref()
+            .filter(|b| matches!(b.target, receipt::Target::Scene) && b.visible(u.ctx()));
+        let issue = status.and_then(|b| b.show(u, slot, self.reduced));
+        let apply = status.is_none()
+            && action(
+                u,
+                slot,
+                "Apply scene",
+                true,
+                ready && !self.busy && !ed.work.included.is_empty(),
+            );
+        let save = preview::save_button(u, next(132.), ready && !self.read_only);
         let shortcuts = self.overlay.is_none() && !u.memory(|m| m.any_popup_open());
         for (redo, code, key, tag) in [
             (true, 0xe7a6, Key::Y, "Redo"),
@@ -579,12 +738,11 @@ impl App {
             self.entry = ed.work.set.name.clone();
             ed.delete = None;
             self.open(Overlay::Scenes, u.ctx());
+        } else if let Some(panel) = issue {
+            self.batch = None;
+            self.open(panel, u.ctx());
         } else if apply {
-            ed.review = ed.work.included.clone();
-            if ed.review.is_empty() {
-                ed.review.extend(ed.selection.keys().cloned());
-            }
-            self.open(Overlay::SceneReview, u.ctx());
+            self.apply_scene();
         }
     }
 }
@@ -595,6 +753,29 @@ fn center_text(p: &Painter, q: Pos2, text: &str, size: f32, col: C) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_opens_on_the_requested_device_and_respects_desk_until_reentry() {
+        let devices = demo_devices();
+        let mut ed = Editor::default();
+        let mouse = &devices[1];
+        ed.sync_view(&[], &mouse.key);
+        ed.sync_view(&devices, &mouse.key);
+        assert_eq!(ed.focus.as_ref(), Some(&mouse.key));
+        assert_eq!(ed.selection[&mouse.key], indices(mouse).collect::<Vec<_>>());
+        ed.select(mouse, vec![0]);
+        ed.focus = None;
+        ed.sync_view(&devices, &mouse.key);
+        assert!(ed.focus.is_none());
+        ed.focus_device(mouse);
+        assert_eq!(ed.selection[&mouse.key], [0]);
+        ed.sync_view(&devices[2..], &mouse.key);
+        assert_eq!(ed.focus.as_ref(), Some(&devices[2].key));
+        assert!(!ed.selection.contains_key(&mouse.key));
+        ed.sync_view(&[], &mouse.key);
+        ed.sync_view(&devices, &mouse.key);
+        assert_eq!(ed.focus.as_ref(), Some(&mouse.key));
+    }
 
     #[test]
     fn night_shift_targets_the_key_wheel_and_ring_with_a_whole_mat_fallback() {

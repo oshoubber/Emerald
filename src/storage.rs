@@ -117,6 +117,8 @@ pub struct Prefs {
     pub lighting_power: BTreeMap<String, LightingPower>,
     pub lighting_levels: BTreeMap<String, u8>,
     pub matte: u16,
+    pub flat_preview: bool,
+    pub mouse_button_list: bool,
     pub reduced: bool,
     pub continuous: bool,
     pub profiles: Vec<Preset>,
@@ -167,6 +169,8 @@ impl Default for Prefs {
             lighting_power: BTreeMap::new(),
             lighting_levels: BTreeMap::new(),
             matte: 18,
+            flat_preview: false,
+            mouse_button_list: false,
             continuous: true,
             reduced: false,
             profiles: vec![],
@@ -175,6 +179,23 @@ impl Default for Prefs {
         }
     }
 }
+#[test]
+fn mouse_map_is_the_default_and_remembers_list_view() {
+    let mut prefs: Prefs = serde_json::from_str(r#"{"matte":42}"#).unwrap();
+    assert!(!prefs.flat_preview);
+    assert!(!prefs.mouse_button_list);
+    prefs.flat_preview = true;
+    let restored: Prefs = serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
+    assert!(restored.flat_preview);
+    assert!(!restored.mouse_button_list);
+    prefs.flat_preview = false;
+    prefs.mouse_button_list = true;
+    let saved = serde_json::to_vec(&prefs).unwrap();
+    let restored: Prefs = serde_json::from_slice(&saved).unwrap();
+    assert!(restored.mouse_button_list);
+    assert_eq!(restored.matte, 42);
+}
+
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SceneSet {
     pub name: String,

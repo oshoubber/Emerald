@@ -218,7 +218,7 @@ impl Frame {
         let u = x as f32 / (width - 1).max(1) as f32;
         let seed = (led as u32 + 17) * 7919;
         if let Some(s) = &self.scene {
-            return self.paint(&s.leds[led], led, rings::point(self.pid, led, u), false);
+            return self.compose(s, led, rings::point(self.pid, led, u), false);
         }
         match self.effect {
             Effect::Static => self.color, // Also the blank frame during display-off/idle.

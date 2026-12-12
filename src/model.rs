@@ -73,21 +73,90 @@ impl Default for Brush {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Blend {
+    Normal,
+    Screen,
+    Add,
+    Multiply,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EffectLayer {
+    pub brush: Brush,
+    pub zones: Vec<bool>,
+    pub blend: Blend,
+    pub opacity: u8,
+    pub hidden: bool,
+}
+
+impl EffectLayer {
+    pub fn covers(&self, led: usize) -> bool {
+        !self.hidden && self.opacity > 0 && self.zones.get(led) == Some(&true)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scene {
     pub name: String,
     pub leds: Vec<Brush>,
+    // Older scenes are the base layer. Overlays are saved bottom to top.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<EffectLayer>,
 }
 impl Scene {
     pub fn valid(&self, d: &Device) -> bool {
-        !self.leds.is_empty()
-            && self.leds.len() == d.led_count()
-            && self.leds.iter().all(|b| {
-                (20..=100).contains(&b.speed)
-                    && (10..=100).contains(&b.width)
-                    && b.angle <= 360
-                    && b.intensity <= 100
+        let count = if crate::hardware::wave::single_zone(d)
+            && !d.waiting
+            && crate::hardware::wave::adjustable(d, Effect::Spectrum)
+        {
+            1
+        } else {
+            d.led_count()
+        };
+        let valid = |b: &Brush| {
+            (20..=100).contains(&b.speed)
+                && (10..=100).contains(&b.width)
+                && b.angle <= 360
+                && b.intensity <= 100
+        };
+        count > 0
+            && self.leds.len() == count
+            && self.leds.iter().all(valid)
+            && self.layers.iter().all(|l| {
+                valid(&l.brush)
+                    && l.opacity <= 100
+                    && l.zones.len() == count
+                    && l.zones.contains(&true)
             })
+    }
+
+    // Start at the highest opaque replacement so hidden sources are never
+    // sampled, including desktop and audio inputs. No per-frame allocation.
+    pub fn stack(&self, led: usize) -> impl Iterator<Item = (&Brush, Blend, u8)> {
+        let first = self
+            .layers
+            .iter()
+            .rposition(|l| l.covers(led) && l.blend == Blend::Normal && l.opacity == 100);
+        self.leds
+            .get(led)
+            .filter(move |_| first.is_none())
+            .map(|b| (b, Blend::Normal, 100))
+            .into_iter()
+            .chain(
+                self.layers[first.unwrap_or(0)..]
+                    .iter()
+                    .filter(move |l| l.covers(led))
+                    .map(|l| (&l.brush, l.blend, l.opacity)),
+            )
+    }
+
+    pub fn top(&self, led: usize) -> &Brush {
+        self.layers
+            .iter()
+            .rev()
+            .find(|l| l.covers(led))
+            .map_or(&self.leds[led], |layer| &layer.brush)
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]

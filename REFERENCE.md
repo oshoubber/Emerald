@@ -12,15 +12,17 @@ Emerald is an independent Windows x64 app for selected Razer devices. Open `dist
 
 X hides Emerald in the Windows tray. Minimize keeps it on the taskbar. Click the tray icon or reopen the desktop shortcut to restore the window. Right-click the tray icon to exit.
 
-**Preferences → Pause Razer services** is optional. Exit Synapse first, then approve the Windows prompt. Emerald stops the Chroma SDK service, SDK server, diagnostics, Experience, Elevation and Gaming Services Updater where installed. These services stay disabled for all Windows users across restarts, including when Emerald is closed. Chroma integrations and Razer updates may be unavailable while paused. Drivers and Game Manager are left alone.
+**Preferences → Pause Razer services** is optional. Exit Synapse first, then approve the Windows prompt. Emerald saves and removes the Razer App Engine sign-in entry for your Windows account. It stops and disables Chroma SDK, SDK Server, diagnostics, Experience, Elevation, Gaming Services Updater and Game Manager Service 3 for all users where installed. This persists across restarts even when Emerald is closed. Chroma integrations and Razer updates may be unavailable while paused. Drivers are untouched.
 
-Switch it off to restore each service’s original startup mode and restart the ones that were running. Restore before removing Emerald. If you uninstall Synapse first, restore skips missing services. Emerald keeps the recovery record in the machine registry until restoration succeeds.
+Switch it off from the same Windows account to restore the original sign-in command, each service’s startup mode and the services that were running. Restore before removing Emerald. If you uninstall Synapse first, Emerald skips missing services and the uninstalled launcher. It preserves replacement sign-in entries. The service backup is stored in the machine registry and the sign-in backup in the user registry. If you see **Partly paused** after upgrading, switch off and on again to include the additional components.
 
 Choose a device on the left. Click the DPI reading for precise X and Y values. Connection and battery are read-only. Select ⓘ beside the connection status for device readings and notes. Changes stay pending until you apply them. Profiles in the top navigation can save and apply settings across devices.
 
 The Base Station icon in `assets/headset-stand.svg` is adapted from [IcoSVG’s CC0 headphone stand](https://icosvg.com/icon/icosvg-headphone-stand). The native renderer draws its vector strokes at display scale.
 
-Choose Lighting on a device. Apply changes sends lighting edits only. With no pending lighting edits, it reapplies the displayed effect, even on devices that cannot report it. Escape discards the selected device’s pending edits when no dialog or popup is open. Apply to all opens a review of the selected effect across connected devices. It skips incompatible devices and conflicting effects, and leaves brightness, audio and other settings alone. For legacy onboard effects each target keeps its own Wave speed unless you enable Copy speed. The confirmation lists the individual speeds. Devices start their animations separately. Open Preferences for the Clear–Matte glass slider, Aurora switch, Synapse status and credits.
+Choose Lighting on a device. **Apply changes** sends lighting edits only. After confirmation the checkmark fades and the buttons stay hidden until you edit a setting. Select the current effect again to reapply or share it at its current speed. Devices that cannot confirm their effect may still offer a retry. Escape discards the selected device’s pending edits when no dialog or popup is open.
+
+**Apply to all** opens a review of the selected effect across connected devices. It skips incompatible devices and conflicting effects, and leaves brightness, audio and other settings alone. For legacy onboard effects each target keeps its own Wave speed unless you enable Copy speed. The confirmation lists the individual speeds. Devices start their animations separately. Open Preferences for the Clear–Matte glass slider, Aurora switch, Synapse status and credits.
 
 Available settings depend on the model and connection. Synapse may interrupt device replies or override lighting. Unknown readings stay unset. Other models and firmware versions may require additional device support. Emerald does not yet replace every Synapse feature.
 
@@ -59,6 +61,27 @@ When Windows ends the session for shutdown or restart, Emerald attempts to switc
 ## Saving a profile
 
 Every device starts with a Default profile. **Save** updates it with available settings and pending edits. **Save as new** creates another named profile. Saving is local and sends no device commands. In Profiles, use **New setup** to link one profile per device. Choose a **Current setup** to apply it now and restore it on launch. Select **None** to stop automatic restoration. Updating a linked profile changes what the setup applies next time.
+
+When applying a setup or device profile, watch the right side of its card. A spinner changes to a green check when all changes are confirmed. Select **Details** on a yellow warning to see skipped or unconfirmed changes.
+
+## Lighting Studio
+
+Studio opens in **Focus** on one device. Pick another device along the top, select a key or light, then choose **+ Add layer** and an effect. Drag to highlight a region or Ctrl-click individual zones to add or remove them. **Ctrl+A** selects every key or zone on the focused device. In **Desk view** it selects all devices. **Layers** shows the stack for this device. You can add another layer there, change its order, blend or opacity, or select **Base effects** to edit the lighting underneath.
+
+Choose **Desk view** to work across devices. Selecting zones across devices creates an editable layer on each device when you choose **+ Add layer**. The right panel lists layers with the top effect drawn last. Drag a handle to reorder layers, use the eye to hide a layer, or use **…** to move or remove it. **Expand** gives the list the whole panel. Select a layer to return to its settings.
+
+Use **Edit base** to change the original lighting underneath the stack. Older scenes keep their original per-zone assignments. Select **Focus** to return to one device.
+
+**Blend & intensity** lets you set the effect intensity, layer opacity and blend mode.
+
+- **Normal** replaces the underlying color at full opacity.
+- **Screen** lets light show through dark parts of the effect. Ripple and Reactive use it by default.
+- **Add** brightens each color channel up to its maximum.
+- **Multiply** darkens the underlying colors.
+
+For a wave with one steady key, set Rainbow Wave on the keyboard, select P, then choose **+ Add layer → Solid color**. Press **Ctrl+A** in keyboard Focus and add a Ripple above it.
+
+Studio previews lighting automatically unless Windows animations are turned off. **Stop preview** freezes the canvas and **Preview** resumes it. Both views share playback. Input and audio are simulated on screen. **Save** stores the scene locally. **Apply scene** sends it immediately to the included devices. Disconnected devices and devices with pending lighting edits in Devices are skipped. Keep Emerald running for layered effects. The Goliathus Extended has one lighting zone.
 
 ## Additional lighting effects
 
@@ -105,9 +128,13 @@ cargo fetch --locked
 
 The script refreshes credits, tests, builds and verifies the portable executable. When updating an existing installation, it exits and relaunches Emerald automatically. Finish device writes and save any pending edits first. Tests that change device settings are skipped. Run `dist\Emerald.exe --inspect | Out-String` in PowerShell for read-only discovery.
 
+### Device previews
+
+Choose **2D** or **3D** below a device preview. Emerald remembers one choice for all devices. In 2D, the preview shows a still of the model from above, or from the front for the microphone and stand. Mouse customization opens as a list. Switching back to 3D restores your previous map or list preference. Drag a model to rotate it and release to ease it back into place. Devices without a matching model always show the icon.
+
 ### Memory
 
-Large center icons use the same Windows glyph outlines as the sidebar. Emerald uploads one tightly sized texture per visited symbol type and releases its CPU bitmap. Resizing replaces the cached resolution for that type. Small text uses an atlas up to 2048 pixels wide, with glyphs rasterized on demand. The font definitions and rasterizer share immutable Segoe data. These limits leave the Aurora and glass render targets unchanged.
+Emerald keeps one device mesh on the GPU at a time. In 2D it renders a single image, releases the mesh and depth buffer, then reuses that image even when the window resizes. Small text uses an atlas up to 2048 pixels wide, with glyphs rasterized on demand. The font definitions and rasterizer share immutable Segoe data.
 
 Run `.\qa\measure-cpu.ps1` to check resident RAM (working set), private resident RAM and private committed memory on 64-bit Windows. Resident RAM includes shared code. Private commit includes allocations that need not be resident. The peak working set covers the entire session. Compare the same window state, device count and time since startup where possible.
 
@@ -115,9 +142,13 @@ On December 4, the prior tray session measured 141.8 MiB resident, 106.1 MiB pri
 
 ### Window performance
 
+To compare preview costs on Windows, run `cargo build --release --features visual-fixtures` followed by `.\qa\measure-view.ps1 -Gpu`. The script renders a simulated Basilisk offscreen and samples its Windows 3D engine counter, CPU, memory and draw rate. It compares focused 3D, focused 2D, unfocused 3D and the 3D button map at the same window size. The idle rates differ by design. Compare GPU percentages on the same machine at the same display scaling.
+
 With six Rainbow Wave streams on the 16-thread test PC, the continuous redraw test on the open, unfocused app measured 1.60% CPU and 240 UI draws per second. The previous timing policy in the same build measured 3.43% and 222.4 draws per second. The 99th percentile draw interval improved from 5.88 ms to 4.73 ms. Tray CPU averaged 0.02% with zero UI draws. These are short samples from this PC.
 
-Focused idle Aurora targets 60 draws per second. Sparkles alone and visible unfocused Aurora target 30. Neither animates in the tray or when minimized. Idle deadlines compensate for the predicted frame duration that egui subtracts. During rapid repaints the Windows event loop uses a high-resolution timer and the current monitor's refresh interval. Frame start deadlines absorb small timer overshoots. After a stall or an idle interval the schedule restarts. OpenGL swap waiting is disabled for the composited desktop window. Aurora reuses its backdrop between updates while controls can animate at the full draw rate.
+When Emerald has focus, a floating 3D preview or Aurora targets 60 idle draws per second. The Devices page in 2D, sparkles alone and unfocused windows target 30. Window animations pause in the tray or when minimized. These limits apply only to idle motion. During interaction, controls and camera drags can update at the monitor's refresh rate.
+
+Idle deadlines compensate for the predicted frame duration that egui subtracts. During rapid repaints the Windows event loop uses a high-resolution timer and the current monitor's refresh interval. Frame start deadlines absorb small timer overshoots. After a stall or an idle interval the schedule restarts. OpenGL swap waiting is disabled for the composited desktop window. Aurora and the floating model reuse their rendered surfaces between animation updates.
 
 For a continuous repaint comparison, launch with `EMERALD_MOTION_TEST=2` and immediately run `.\qa\measure-cpu.ps1 -PacingTest`. The first 16 seconds use the old post-paint wait and OpenGL VSync. The remaining test uses the normal event timer. Both phases use the same scene and renderer. The script reports process CPU and UI draws per second and returns the app to the tray. The optional timing summary in `%TEMP%\Emerald-timing-<PID>.txt` counts UI intervals exceeding 6.25 ms, or 1.5 refresh intervals at 240 Hz. Displayed frame times and input latency are outside this test.
 
@@ -134,4 +165,4 @@ Run `.\qa\measure-cpu.ps1` for a passive sample. It checks the actual app window
 - `src/keyboard` contains the software keyboard rules, input handling and tests.
 - `src/model.rs`, `service.rs`, `storage.rs` and `macros.rs` contain shared device types, the worker, persistence and macro playback.
 
-The device light and particles are native interpretations of Aceternity UI’s [Lamp](https://ui.aceternity.com/components/lamp-effect) and [Sparkles](https://ui.aceternity.com/components/sparkles). Sparkles animate independently of Aurora. They pause with Windows reduced motion or when the app loses focus, and leave the key editor unobstructed. The interface palette is derived in OKLCH from the Emerald mark and lives in `src/graphics/palette.rs`.
+The device light and particles are native interpretations of Aceternity UI’s [Lamp](https://ui.aceternity.com/components/lamp-effect) and [Sparkles](https://ui.aceternity.com/components/sparkles). Sparkles animate independently of Aurora. They pause with Windows reduced motion or when the app is minimized, and leave the key editor unobstructed. The interface palette is derived in OKLCH from the Emerald mark and lives in `src/graphics/palette.rs`.

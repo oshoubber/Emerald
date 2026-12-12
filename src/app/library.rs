@@ -31,6 +31,20 @@ struct ProfilePlan {
 }
 
 impl ProfilePlan {
+    fn issues(&self) -> Vec<String> {
+        let mut issues = Vec::new();
+        if self.offline > 0 {
+            issues.push(format!("Disconnected devices · {} skipped", self.offline));
+        }
+        if self.unsupported > 0 {
+            issues.push(format!(
+                "Unsupported settings · {} skipped",
+                self.unsupported
+            ));
+        }
+        issues
+    }
+
     fn build(profile: &Preset, prefs: &Prefs, devices: &[Device]) -> Self {
         let mut plan = ProfilePlan {
             tasks: vec![],
@@ -306,7 +320,7 @@ impl App {
                             } else {
                                 &entry.trigger
                             }),
-                            open_label: "Edit",
+                            open_label: Some("Edit"),
                             can_open: editable,
                             can_delete: editable,
                             delete_label: "Delete macro",
@@ -445,6 +459,9 @@ impl App {
         let tasks = self.pending_tasks(interactive);
         if !tasks.is_empty() {
             self.send(Job::Write(tasks));
+            if interactive && !self.writing {
+                self.batch = None;
+            }
         }
     }
 
@@ -463,6 +480,12 @@ impl App {
             return vec![];
         }
         plan.keep_pending(&mut self.pending_setup, &self.devices);
+        if interactive && !plan.tasks.is_empty() {
+            self.batch = Some(receipt::Batch::new(
+                receipt::Target::Profile(None, setup.name.clone()),
+                plan.issues(),
+            ));
+        }
         if !interactive {
             plan.respect_keyboard_session(self.prefs.keyboard.enabled);
         }
@@ -480,9 +503,13 @@ impl App {
         if !self.read_only && !self.select_setup(Some(name)) {
             return false;
         }
+        let issues = plan.issues();
         self.send(Job::Write(plan.tasks));
         if self.writing && show_results {
-            self.group_log = Some(Vec::new());
+            self.batch = Some(receipt::Batch::new(
+                receipt::Target::Profile(None, name.into()),
+                issues,
+            ));
         }
         self.writing
     }
@@ -905,11 +932,15 @@ struct LibraryRow<'a> {
     name: &'a str,
     details: &'a str,
     trigger: Option<&'a str>,
-    open_label: &'a str,
+    open_label: Option<&'a str>,
     can_open: bool,
     can_delete: bool,
     delete_label: &'a str,
     setup_details: Option<&'a mut bool>,
+}
+
+fn row_action_rect(r: Rect) -> Rect {
+    at(r.right() - 146., r.center().y - 18., 96., 36.)
 }
 
 fn library_row(u: &Ui, r: Rect, row: LibraryRow<'_>) -> Option<bool> {
@@ -932,7 +963,7 @@ fn library_row(u: &Ui, r: Rect, row: LibraryRow<'_>) -> Option<bool> {
     let x = r.left() + 23.;
     let y = r.center().y;
     let remove = at(r.right() - 44., y - 18., 35., 36.);
-    let open = at(remove.left() - 102., y - 18., 96., 36.);
+    let open = row_action_rect(r);
     let mut text_right = open.left() - 14.;
     if let Some(clicked) = setup_details {
         let details = at(open.left() - 40., y - 18., 34., 36.);
@@ -963,19 +994,18 @@ fn library_row(u: &Ui, r: Rect, row: LibraryRow<'_>) -> Option<bool> {
         13.,
         MUTED,
     );
-    if matches!(
-        open_label,
-        "Applying…" | "Current" | "Offline" | "Empty" | "Unavailable"
-    ) {
-        p.text(
-            open.center(),
-            Align2::CENTER_CENTER,
-            open_label,
-            bold(14.),
-            if open_label == "Current" { MINT } else { MUTED },
-        );
-    } else if action(u, open, open_label, false, can_open) {
-        return Some(true);
+    if let Some(open_label) = open_label {
+        if matches!(open_label, "Current" | "Offline" | "Empty" | "Unavailable") {
+            p.text(
+                open.center(),
+                Align2::CENTER_CENTER,
+                open_label,
+                bold(14.),
+                if open_label == "Current" { MINT } else { MUTED },
+            );
+        } else if action(u, open, open_label, false, can_open) {
+            return Some(true);
+        }
     }
     if can_delete {
         if icon(u, remove, delete_label, 0xe74d) {

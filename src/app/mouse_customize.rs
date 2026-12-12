@@ -1,5 +1,7 @@
 use super::*;
 use crate::hardware::mouse_bindings::{self as bindings, Action, Buttons};
+#[path = "button_map.rs"]
+mod button_map;
 
 #[derive(Clone, Copy)]
 struct Selection {
@@ -50,7 +52,12 @@ impl App {
         let p = u.painter();
         let s = layout.scale;
         let h = layout.height;
-        let layer_tab = Rect::from_center_size(layout.center_at(179.), vec2(246. * s, 43. * h));
+        let can_map = !self.prefs.flat_preview && self.hologram.is_some();
+        let offset = if can_map { 81. * s } else { 0. };
+        let layer_tab = Rect::from_center_size(
+            layout.center_at(179.) - vec2(offset, 0.),
+            vec2(246. * s, 43. * h),
+        );
         let active = layer_buttons(
             self,
             u,
@@ -65,6 +72,43 @@ impl App {
         }
 
         let buttons = draft.value().buttons;
+        if can_map {
+            let views = Rect::from_center_size(
+                layout.center_at(179.) + vec2(130. * s, 0.),
+                vec2(148. * s, 43. * h),
+            );
+            if let Some(list) = layer_buttons(
+                self,
+                u,
+                views,
+                "Button view",
+                ["3D", "List"],
+                self.prefs.mouse_button_list,
+                s,
+            ) {
+                self.prefs.mouse_button_list = list;
+                if !self.read_only
+                    && !self.snapshot_mode
+                    && let Err(err) = storage::save(&self.prefs)
+                {
+                    self.alert = Some(("View preference wasn't saved".into(), err));
+                }
+            }
+            if !self.prefs.mouse_button_list {
+                #[cfg(feature = "visual-fixtures")]
+                if self.snapshot_mode {
+                    if std::env::args().any(|a| a == "--side-view") {
+                        selection.slot = 5;
+                    }
+                    if std::env::args().any(|a| a == "--bottom-view") {
+                        selection.slot = bindings::PROFILE;
+                    }
+                }
+                button_map::show(self, u, layout, &buttons, &mut selection);
+                u.ctx().data_mut(|data| data.insert_temp(id, selection));
+                return;
+            }
+        }
         let bounds = list_bounds(layout);
         self.pane(p, bounds, 22. * s);
         let inner = bounds.shrink2(vec2(10. * s, 8. * h));
@@ -161,7 +205,7 @@ impl App {
             WHITE,
         );
 
-        let r = band(124., 41.);
+        let r = band(129., 41.);
         title(
             &p,
             r.left(),
@@ -193,14 +237,14 @@ impl App {
 
         for (r, name, detail, on, change) in [
             (
-                band(171., 38.),
+                band(184., 48.),
                 "Smart-Reel",
                 "Switch to free-spin during a fast scroll",
                 value.smart_reel,
                 Change::SmartReel as fn(bool) -> Change,
             ),
             (
-                band(212., 38.),
+                band(244., 48.),
                 "Scroll acceleration",
                 "Scroll farther as the wheel turns faster",
                 value.scroll_acceleration,
@@ -211,12 +255,12 @@ impl App {
                 draft.edit(change(next));
             }
         }
-        let divider = band(261., 0.);
+        let divider = band(309., 0.);
         p.line_segment(
             [divider.left_top(), divider.right_top()],
             Stroke::new(1.0_f32, c(0x304843)),
         );
-        let heading = band(272., 32.);
+        let heading = band(325., 32.);
         title(
             &p,
             heading.left(),
@@ -235,7 +279,7 @@ impl App {
                 MUTED,
             );
         }
-        let r = band(309., 24.);
+        let r = band(368., 24.);
         title(
             &p,
             r.left(),
@@ -257,10 +301,10 @@ impl App {
             MUTED,
         );
 
-        assignment(u, band(340., 48.), s, selection, &value.buttons, draft);
+        assignment(u, band(402., 48.), s, selection, &value.buttons, draft);
         if action(
             u,
-            band(427., 45.),
+            band(484., 45.),
             "HyperSpeed pairing",
             false,
             self.overlay.is_none(),
@@ -280,7 +324,7 @@ fn mouse_selection(u: &Ui, id: Id) -> Selection {
         .unwrap_or_default()
 }
 
-fn layer_buttons(
+pub(super) fn layer_buttons(
     app: &App,
     u: &Ui,
     r: Rect,
@@ -351,7 +395,7 @@ fn wheel_switch(
         title(
             p,
             r.left(),
-            r.center().y - 7. * s,
+            r.center().y - (9.5 * s).max(7.5),
             name,
             (15. * s).max(12.),
             WHITE,
@@ -363,7 +407,14 @@ fn wheel_switch(
             button.left() - r.left() - 8.,
             FontId::proportional(font),
         );
-        label(p, r.left(), r.center().y + 9. * s, &short, font, MUTED);
+        label(
+            p,
+            r.left(),
+            r.center().y + (11. * s).max(8.5),
+            &short,
+            font,
+            MUTED,
+        );
         if short != detail {
             u.interact(
                 Rect::from_min_max(r.min, pos2(button.left(), r.bottom())),

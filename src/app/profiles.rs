@@ -503,8 +503,11 @@ impl App {
             }
             self.drafts.insert(d.key.clone(), draft);
         }
-        if let Some(index) = details {
-            self.open(Overlay::Apply(self.prefs.profiles[index].clone()), u.ctx());
+        if let Some(panel) = details {
+            if matches!(panel, Overlay::Receipt(_)) {
+                self.batch = None;
+            }
+            self.open(panel, u.ctx());
         }
         match selected {
             Some(RowAction::Open(index)) => {
@@ -512,10 +515,12 @@ impl App {
                 if let Some(key) = profile.device() {
                     let plan = self.plan_profile(profile);
                     if !self.busy && !plan.tasks.is_empty() {
-                        self.profile_apply = Some((key.to_owned(), profile.name.clone()));
+                        let target =
+                            receipt::Target::Profile(Some(key.into()), profile.name.clone());
+                        let issues = plan.issues();
                         self.send(Job::Write(plan.tasks));
-                        if !self.writing {
-                            self.profile_apply = None;
+                        if self.writing {
+                            self.batch = Some(receipt::Batch::new(target, issues));
                         }
                     }
                 } else {
@@ -537,7 +542,7 @@ impl App {
         index: usize,
         detail: &str,
         selected: &mut Option<RowAction>,
-        details: &mut Option<usize>,
+        details: &mut Option<Overlay>,
     ) {
         u.push_id(index, |u| {
             let profile = &self.prefs.profiles[index];
@@ -563,13 +568,12 @@ impl App {
                     }
                 }
             }
-            let pending = self.profile_apply.as_ref().is_some_and(|(key, name)| {
-                Some(key.as_str()) == profile.device() && name == &profile.name
-            });
+            let feedback = self
+                .batch
+                .as_ref()
+                .filter(|b| b.matches(profile) && b.visible(u.ctx()));
             let action_label = if setup {
                 "Apply"
-            } else if pending {
-                "Applying…"
             } else if target.is_none() {
                 "Offline"
             } else if !ready {
@@ -592,9 +596,9 @@ impl App {
                     name: &profile.name,
                     details: detail,
                     trigger: None,
-                    open_label: action_label,
-                    can_open: !self.busy && (setup || (ready && !current && !pending)),
-                    can_delete: !self.read_only && !profile.is_default(),
+                    open_label: feedback.is_none().then_some(action_label),
+                    can_open: !self.busy && (setup || (ready && !current)),
+                    can_delete: !self.read_only && !self.writing && !profile.is_default(),
                     delete_label: if setup {
                         "Delete setup"
                     } else {
@@ -610,7 +614,12 @@ impl App {
                 });
             }
             if show_details {
-                *details = Some(index);
+                *details = Some(Overlay::Apply(profile.clone()));
+            }
+            if let Some(panel) =
+                feedback.and_then(|b| b.show(u, row_action_rect(row), self.reduced))
+            {
+                *details = Some(panel);
             }
         });
     }
@@ -1088,6 +1097,7 @@ fn saved_studio_lighting_preserves_the_complete_scene_and_yields_to_new_edits() 
     let mut leds = vec![Brush::default(); device.led_count()];
     leds[57].color = [8, 51, 75];
     let scene = std::sync::Arc::new(crate::model::Scene {
+        layers: vec![],
         name: "Ocean".into(),
         leds,
     });

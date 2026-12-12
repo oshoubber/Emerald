@@ -4,7 +4,7 @@
 
 Emerald brings device controls, RGB lighting and shortcuts into one app. The goal is to make settings easy to find and interactions feel fluid, while using as little CPU and RAM as possible. Emerald is an independent project, and device support is still growing.
 
-**[Download the v0.2.0 public beta for Windows x64](https://github.com/oshoubber/Emerald/releases/tag/v0.2.0)** · [Check your device](docs/lighting-compatibility.md)
+**[Download Emerald v0.3.0 for Windows x64](https://github.com/oshoubber/Emerald/releases/tag/v0.3.0)** · [Check your device](docs/lighting-compatibility.md)
 
 Run the portable `Emerald.exe`. To update, exit Emerald from the tray and replace the old executable. Profiles and scenes are stored separately. If Synapse is installed, exit its tray app first. The optional **Pause Razer services** switch affects all Windows users until you restore it in Preferences.
 
@@ -22,7 +22,7 @@ Choose a device in the left rail to see its connection, available readings and c
 
 ### Studio
 
-Select lighting zones on the desk or focus on one device. Combine different effects in a scene and preview it before applying. Quick effects remain under Devices → Lighting. Studio requires Emerald to be running and a device with individually addressable lights.
+Studio opens in **Focus** with an animated preview. Select keys or lighting zones and choose **+ Add layer**. Open **Layers** to edit the stack, or switch to **Desk view** to work across devices and drag layers into order. **Stop preview** freezes the canvas. **Apply scene** sends the result to your devices. Keep Emerald running for layered effects. Quick effects remain under Devices → Lighting.
 
 ### Profiles
 

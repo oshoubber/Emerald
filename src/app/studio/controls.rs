@@ -66,7 +66,7 @@ fn colors(u: &Ui, r: Rect, b: &mut Brush, show_gradient: bool) {
         } else {
             at(l - 9., y - 12., end - l + 18., 24.)
         };
-        let (res, h, d) = hit(u, rect, ("color", i), "Choose color");
+        let (mut res, h, d) = hit(u, rect, ("color", i), "Choose color");
         let col = if custom {
             &mut b.gradient.as_mut().unwrap()[i]
         } else {
@@ -76,8 +76,16 @@ fn colors(u: &Ui, r: Rect, b: &mut Brush, show_gradient: bool) {
             p.circle(q, 8. + 1.4 * h - d, rgb(*col), Stroke::new(1.6_f32, WHITE));
         } else {
             glass(p, rect.shrink(d), 9., 0., h, c(0x152930));
-            p.rect_filled(at(rect.left() + 6., y - 8., 22., 16.), 5., rgb(*col));
-            title(p, rect.left() + 36., y, &hex(*col), 12., WHITE);
+            if rect.width() >= 111. {
+                p.rect_filled(at(rect.left() + 6., y - 8., 22., 16.), 5., rgb(*col));
+                title(p, rect.left() + 36., y, &hex(*col), 12., WHITE);
+            } else {
+                p.rect_filled(
+                    at(rect.left() + 6., y - 8., rect.width() - 32., 16.),
+                    5.,
+                    rgb(*col),
+                );
+            }
             glyph(p, pos2(rect.right() - 13., y), 0xe70d, 10., MUTED);
         }
         if !custom
@@ -87,6 +95,13 @@ fn colors(u: &Ui, r: Rect, b: &mut Brush, show_gradient: bool) {
         {
             u.memory_mut(|m| m.open_popup(res.id.with("menu")));
         }
+        let left = res.rect.left().min(u.ctx().screen_rect().right() - 232.);
+        res.rect = at(
+            left,
+            res.rect.top(),
+            res.rect.width().max(220.),
+            res.rect.height(),
+        );
         menu(u, &res, |u| picker(u, res.id, col));
     }
 }
@@ -242,8 +257,8 @@ fn controls(
 }
 
 impl Editor {
-    pub(super) fn inspector(&mut self, u: &Ui, r: Rect, devs: &[Device], s: f32, focus: bool) {
-        let p = u.painter();
+    pub(super) fn inspector(&mut self, u: &mut Ui, r: Rect, devs: &[Device], s: f32, focus: bool) {
+        let p = &u.painter().clone();
         let first = devs.iter().find(|d| self.selection.contains_key(&d.key));
         let Some((d, (mut b, mixed))) = first.zip(self.brush()) else {
             center_text(
@@ -257,9 +272,11 @@ impl Editor {
         };
         let before = b;
         let mut change = false;
-        let basic = devs
-            .iter()
-            .find(|d| d.pid == BASIC && self.selection.contains_key(&d.key));
+        let basic = devs.iter().find(|d| {
+            d.pid == BASIC
+                && self.active_index(&d.key).is_none()
+                && self.selection.contains_key(&d.key)
+        });
         let whole = basic.is_some();
         let count = self.selection.values().map(Vec::len).sum::<usize>();
         let multiple = self.selection.len() > 1;
@@ -282,7 +299,11 @@ impl Editor {
             "{count} {units}{} selected",
             if count == 1 { "" } else { "s" }
         );
-        let font = (16. * s).max(12.);
+        let font = if focus {
+            (16. * s).max(12.)
+        } else {
+            (15. * s).max(11.)
+        };
         let mut area = r.shrink2(vec2(27. * s, 12. * s));
         if focus {
             let a = Rect::from_center_size(
@@ -326,31 +347,11 @@ impl Editor {
             );
             area.min.x += 22. * s;
         } else {
-            let y = r.top();
             let x = area.left();
-            title(
-                p,
-                x,
-                y + 32. * s,
-                &shortened(
-                    p,
-                    &title_text.to_uppercase(),
-                    area.width(),
-                    bold(13. * s.max(0.85)),
-                ),
-                13. * s.max(0.85),
-                ACC,
-            );
-            title(
-                p,
-                x,
-                y + 72. * s,
-                &shortened(p, &zone, area.width(), bold(27. * s)),
-                27. * s,
-                WHITE,
-            );
-            label(p, x, y + 107. * s, &summary, font, MUTED);
-            area.min.y = y + 132. * s;
+            let Some(top) = self.desk_stack(u, d, r, &title_text, &zone) else {
+                return;
+            };
+            area.min.y = top;
             p.hline(area.x_range(), area.top(), Stroke::new(1.0_f32, LINE));
             area.max.y -= 60. * s;
             p.hline(area.x_range(), area.bottom(), Stroke::new(1.0_f32, LINE));
@@ -388,7 +389,20 @@ impl Editor {
                 change = true;
             }
         }
+        let overlay = !focus && !multiple && self.active_index(&d.key).is_some();
+        if overlay && self.layer_properties(u, d, &mut area, r.width() / 400.) {
+            if change {
+                self.paint(b, false);
+            }
+            return;
+        }
         let mut controls = controls(b, d, count, mixed, whole, focus);
+        if !focus {
+            controls.retain(|item| {
+                !matches!(item, Control::Source("Trigger", _))
+                    && !(overlay && matches!(item, Control::Level))
+            });
+        }
         if mixed
             && self.selection.iter().all(|(key, indices)| {
                 self.work.set.devices.get(key).is_some_and(|scene| {
@@ -445,70 +459,75 @@ impl Editor {
             let heading = |tag: &str| label(p, cell.left(), y, tag, font, MUTED);
             match control {
                 Control::Effect => {
-                    heading(if whole { "Basic effect" } else { "Effect" });
-                    let res = choice(
-                        u,
-                        rect,
-                        "effect",
-                        if mixed {
-                            "Mixed effects"
+                    let tag = if whole { "Basic effect" } else { "Effect" };
+                    let name = if mixed {
+                        "Mixed effects"
+                    } else {
+                        effect_name(b.effect)
+                    };
+                    let res = if focus {
+                        if let Some(i) = self.active_index(&d.key) {
+                            heading(&format!("Layer {} effect", i + 1));
+                        } else if self
+                            .work
+                            .set
+                            .devices
+                            .get(&d.key)
+                            .is_some_and(|scene| !scene.layers.is_empty())
+                        {
+                            heading("Base effect");
                         } else {
-                            effect_name(b.effect)
-                        },
-                        font,
-                        ACC,
-                    );
-                    menu(u, &res, |u| {
-                        u.set_min_width(204.);
-                        let mut list = vec![
-                            Effect::Static,
-                            Effect::Wave,
-                            Effect::Spectrum,
-                            Effect::Breathing,
-                        ];
-                        list.extend(Effect::EXTRA);
-                        list.push(Effect::Off);
-                        ScrollArea::vertical()
-                            .max_height((u.ctx().screen_rect().height() * 0.48).min(400.))
-                            .show(u, |u| {
-                                for e in list {
-                                    if basic.is_some_and(|d| !d.effects.contains(&e)) {
-                                        continue;
-                                    }
-                                    let (_, r) = u.allocate_space(vec2(u.available_width(), 29.));
-                                    let (a, h, _) = hit(u, r, effect_name(e), effect_name(e));
-                                    let active = !mixed && b.effect == e;
-                                    u.painter().rect_filled(
-                                        r,
-                                        7.,
-                                        WHITE.gamma_multiply(if active { 0.11 } else { 0.08 * h }),
-                                    );
-                                    effect_glyph(
-                                        u.painter(),
-                                        r.left_center() + vec2(15., 0.),
-                                        e,
-                                        17.,
-                                        ACC,
-                                    );
-                                    title(
-                                        u.painter(),
-                                        r.left() + 34.,
-                                        r.center().y,
-                                        effect_name(e),
-                                        14.,
-                                        if active { ACC } else { WHITE },
-                                    );
-                                    if a.clicked() {
-                                        if b.effect != e && b.speed == b.effect.default_speed() {
-                                            b.speed = e.default_speed();
-                                        }
-                                        b.effect = e;
-                                        change = true;
-                                        u.memory_mut(|m| m.close_popup())
-                                    }
-                                }
-                            });
-                    });
+                            heading(tag);
+                        }
+                        choice(u, rect, "effect", name, font, ACC)
+                    } else {
+                        let k = r.width() / 400.;
+                        let row = Rect::from_center_size(
+                            cell.center(),
+                            vec2(cell.width(), (45. * k).min(cell.height())),
+                        );
+                        let (res, h, press) = hit(u, row, "effect", name);
+                        let y = row.center().y;
+                        p.rect_filled(row.shrink(press), 9., WHITE.gamma_multiply(0.075 * h));
+                        title(p, row.left(), y, tag, font, MUTED);
+                        let x = row.left() + if whole { 120. } else { 94. } * k;
+                        if !mixed {
+                            effect_glyph(p, pos2(x + 8. * k, y), b.effect, 17. * k, ACC);
+                        }
+                        let x = x + 24. * k;
+                        let max = row.right() - x - 24. * k;
+                        let display = shortened(p, name, max, bold(font));
+                        title(p, x, y, &display, font, mix(WHITE, ACC, h));
+                        if !mixed && matches!(b.effect, Effect::Ripple | Effect::Reactive) {
+                            let after =
+                                x + p.layout_no_wrap(display, bold(font), WHITE).size().x + 7. * k;
+                            let suffix = if multiple {
+                                "on input"
+                            } else if d.blackwidow() {
+                                "on key press"
+                            } else {
+                                "on click"
+                            };
+                            label(p, after, y, suffix, (font - 1.).max(10.), MUTED);
+                        }
+                        glyph(
+                            p,
+                            row.right_center() - vec2(10. * k, 0.),
+                            0xe70d,
+                            12. * k,
+                            MUTED,
+                        );
+                        res
+                    };
+                    if let Some(e) =
+                        layers::effect_menu(u, &res, (!mixed).then_some(b.effect), basic)
+                    {
+                        if b.effect != e && b.speed == b.effect.default_speed() {
+                            b.speed = e.default_speed();
+                        }
+                        b.effect = e;
+                        change = true;
+                    }
                 }
                 Control::Source(tag, v) => {
                     heading(tag);
@@ -531,15 +550,32 @@ impl Editor {
                     );
                 }
                 Control::Colors => {
-                    heading(if b.effect == Effect::AudioMeter {
+                    let tag = if b.effect == Effect::AudioMeter {
                         "Quiet → Loud"
                     } else if b.effect == Effect::Static || whole {
                         "Color"
                     } else {
                         "Colors"
-                    });
+                    };
                     let custom = !whole && b.effect != Effect::Static;
-                    colors(u, rect, &mut b, custom);
+                    if focus {
+                        heading(tag);
+                        colors(u, rect, &mut b, custom);
+                    } else {
+                        title(p, cell.left(), cell.center().y, tag, font, WHITE);
+                        let w = cell.width()
+                            * if b.effect == Effect::AudioMeter {
+                                0.59
+                            } else {
+                                0.67
+                            };
+                        colors(
+                            u,
+                            at(cell.right() - w, cell.center().y - 12., w, 24.),
+                            &mut b,
+                            custom,
+                        );
+                    }
                 }
                 _ => {
                     let (tag, mut v, min, max) = match control {
@@ -557,7 +593,11 @@ impl Editor {
                         Control::Level => ("Intensity", b.intensity as u16, 0, 100),
                         _ => ("Angle", b.angle, 0, 360),
                     };
-                    heading(tag);
+                    if focus {
+                        heading(tag);
+                    } else {
+                        title(p, cell.left(), y, tag, font, WHITE);
+                    }
                     right(
                         p,
                         cell.right(),
@@ -568,11 +608,15 @@ impl Editor {
                     );
                     let mut track = rect.expand2(vec2(4., 0.));
                     let midpoint = (tag == "Speed").then_some(u16::from(b.effect.default_speed()));
-                    if midpoint.is_some() {
-                        track = track.translate(vec2(0., cell.center().y - track.center().y));
+                    if !focus {
+                        track = track.translate(vec2(0., cell.center().y + dy - track.center().y));
+                        track = track.shrink2(vec2(-3., 0.));
+                    } else if midpoint.is_some() {
+                        // Keep the caption clear of the fixed-size tick in compact windows.
+                        let caption_y = (cell.bottom() - 8. * s).max(track.center().y + 23.);
                         center_text(
                             p,
-                            pos2(track.center().x, cell.bottom() - 8. * s),
+                            pos2(track.center().x, caption_y),
                             "Default",
                             (12. * s).max(10.),
                             MUTED,

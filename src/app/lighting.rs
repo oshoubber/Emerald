@@ -75,6 +75,19 @@ fn effect_of(change: &Change) -> Option<Effect> {
     }
 }
 
+pub(super) fn unverified_effect(device: &Device, draft: &Draft) -> Option<Change> {
+    // Accepted includes effects the device could not read back (e.g. Firefly
+    // onboard Wave). A confirmed reading or active stream needs no retry.
+    let sent = draft
+        .accepted
+        .iter()
+        .find(|op| service::field(op) == "Lighting")?;
+    if service::matches_value(&draft.live, sent).is_some() {
+        return None;
+    }
+    source_change(device, draft)
+}
+
 pub(super) fn source_change(device: &Device, draft: &Draft) -> Option<Change> {
     // A remembered firmware delay isn't a speed on Emerald's frame clock.
     // Apply the displayed default unless a timed speed was explicitly chosen.
@@ -756,6 +769,31 @@ mod tests {
     }
 
     #[test]
+    fn shareable_effects_do_not_become_retries_after_confirmation() {
+        for device in studio::demo_devices() {
+            let mut draft = Draft::default();
+            for op in [
+                Change::PacedEffect(Effect::Spectrum, [0; 3], 65),
+                Change::Light(Effect::Static, [12, 34, 56]),
+                Change::TimedWave(75),
+            ] {
+                if !service::valid(&device, &op) {
+                    continue;
+                }
+                draft.edit(op.clone());
+                draft.live = draft.value();
+                draft.applied(&op);
+                assert!(draft.staged.is_empty());
+                assert_eq!(source_change(&device, &draft), Some(op.clone()));
+                assert_eq!(unverified_effect(&device, &draft), None);
+                draft.edit(Change::Brightness(80));
+                assert!(draft.staged.iter().any(|c| Tab::Light.contains(c)));
+                draft.staged.clear();
+            }
+        }
+    }
+
+    #[test]
     fn reapply_firefly_uses_default_clock_then_respects_speed_edits() {
         let mat = Device {
             pid: 0x0c04,
@@ -765,6 +803,9 @@ mod tests {
         let mut draft = Draft::default();
         draft.accepted.push(Change::RainbowWave(50));
         assert_eq!(source_change(&mat, &draft), Some(Change::TimedWave(75)));
+        assert_eq!(unverified_effect(&mat, &draft), Some(Change::TimedWave(75)));
+        draft.live.timed_wave = Some(75);
+        assert_eq!(unverified_effect(&mat, &draft), None);
         draft.edit(Change::TimedWave(65));
         assert_eq!(source_change(&mat, &draft), Some(Change::TimedWave(65)));
     }

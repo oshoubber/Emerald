@@ -15,8 +15,8 @@ void main() {
 const AURORA: &str = include_str!("stage.glsl");
 const GLASS: &str = concat!(include_str!("lamp.glsl"), "\n", include_str!("glass.glsl"));
 
-// The approved browser preset renders at half its logical viewport size.
-const RASTER_SCALE: f32 = 0.5;
+// Only the soft color field is downsampled. Glass edges and text stay full size.
+const RASTER_SCALE: f32 = 0.375;
 const MAX_RASTER_SIDE: i32 = 1536;
 
 pub struct Stage {
@@ -257,6 +257,11 @@ impl Pipeline {
                         ],
                     );
                     cache.bounds = bounds;
+                    // The window clear already supplied black. Keep the
+                    // single texel above for panes that need a backdrop.
+                    if time < 0. {
+                        return;
+                    }
                     [0.0, 0.0, 0.0, opacity]
                 }
                 Layer::Pane { radius, matte } => [scale, radius, matte, opacity],
@@ -268,7 +273,14 @@ impl Pipeline {
                 gl.uniform_4_f32_slice(self.scene.as_ref(), &cache.bounds);
                 gl.uniform_4_f32_slice(self.pane.as_ref(), &bounds);
                 gl.uniform_4_f32_slice(self.glass.as_ref(), &glass);
+                let opaque = matches!(layer, Layer::Scene(_)) && opacity == 1.;
+                if opaque {
+                    gl.disable(glow::BLEND);
+                }
                 gl.draw_arrays(glow::TRIANGLES, 0, 3);
+                if opaque {
+                    gl.enable(glow::BLEND);
+                }
             }
         }
     }
@@ -351,6 +363,9 @@ impl RenderTarget {
                 .clamp(1, MAX_RASTER_SIDE);
             let previous = gl.get_parameter_texture(glow::TEXTURE_BINDING_2D);
             gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+            // The widest glass blur uses log2(23.5 * 0.375 * 1.4) < 4.
+            // No need to rebuild the smaller levels down to 1x1 every frame.
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, 4);
             for (parameter, value) in [
                 (glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR),
                 (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
@@ -426,8 +441,17 @@ pub(crate) unsafe fn link_program(
     prefix: &str,
     source: &str,
 ) -> Result<glow::Program, String> {
+    unsafe { link_pair(gl, prefix, VERTEX, source) }
+}
+
+pub(super) unsafe fn link_pair(
+    gl: &glow::Context,
+    prefix: &str,
+    vertex_source: &str,
+    source: &str,
+) -> Result<glow::Program, String> {
     unsafe {
-        let vertex = compile_shader(gl, glow::VERTEX_SHADER, prefix, VERTEX)?;
+        let vertex = compile_shader(gl, glow::VERTEX_SHADER, prefix, vertex_source)?;
         let fragment = match compile_shader(gl, glow::FRAGMENT_SHADER, prefix, source) {
             Ok(fragment) => fragment,
             Err(error) => {

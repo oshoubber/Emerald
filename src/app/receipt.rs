@@ -1,5 +1,103 @@
 use super::*;
 
+pub(super) enum Target {
+    Profile(Option<String>, String),
+    Scene,
+}
+
+// Writes are serialized. Keep the result with its initiating card even
+// when the user changes pages or the device list reorders.
+pub(super) struct Batch {
+    pub target: Target,
+    pub issues: Vec<String>,
+    started: std::time::Instant,
+    finished: Option<std::time::Instant>,
+}
+
+impl Batch {
+    pub fn new(target: Target, issues: Vec<String>) -> Self {
+        Self {
+            target,
+            issues,
+            started: std::time::Instant::now(),
+            finished: None,
+        }
+    }
+
+    pub fn running(&self) -> bool {
+        self.finished.is_none()
+    }
+
+    pub fn finish(&mut self, missing: usize) {
+        if self.running() {
+            if missing != 0 {
+                self.issues
+                    .push(format!("Missing device replies · {missing}"));
+            }
+            self.finished = Some(std::time::Instant::now());
+        }
+    }
+
+    pub fn visible(&self, ctx: &Context) -> bool {
+        let Some(end) = self.finished else {
+            return true;
+        };
+        let seconds = if self.issues.is_empty() { 2 } else { 10 };
+        if let Some(wait) = Duration::from_secs(seconds).checked_sub(end.elapsed()) {
+            ctx.request_repaint_after(wait);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn matches(&self, profile: &Preset) -> bool {
+        matches!(&self.target, Target::Profile(key, name)
+            if key.as_deref() == profile.device() && name == &profile.name)
+    }
+
+    pub fn show(&self, u: &Ui, r: Rect, reduced: bool) -> Option<Overlay> {
+        // A local write can finish between UI paints. Keep the spinner
+        // legible for a beat without delaying the write or an error.
+        if self.running()
+            || (!reduced
+                && self.issues.is_empty()
+                && self.started.elapsed() < Duration::from_millis(240))
+        {
+            progress(u, r, 1.28, reduced);
+        } else if self.issues.is_empty() {
+            u.interact(r, u.id().with("applied"), Sense::hover())
+                .widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, "Applied"));
+            glyph(u.painter(), r.center(), 0xe73e, 19., JADE);
+        } else {
+            let (res, hover, _) = hit(u, r, "apply issue", "Some changes could not be confirmed");
+            let color = mix(c(0xe8c86b), WHITE, 0.24 * hover);
+            glyph(u.painter(), r.center() - vec2(31., 0.), 0xe7ba, 15., color);
+            title(
+                u.painter(),
+                r.center().x - 17.,
+                r.center().y,
+                "Details",
+                13.,
+                color,
+            );
+            if res.clicked() {
+                let device = match &self.target {
+                    Target::Profile(_, name) => name.clone(),
+                    Target::Scene => "Lighting Studio".into(),
+                };
+                return Some(Overlay::Receipt(Details {
+                    device,
+                    message: self.issues.join("\n"),
+                    warn: true,
+                    anchor: r,
+                }));
+            }
+        }
+        None
+    }
+}
+
 fn face(warn: bool) -> (C, u32) {
     if warn {
         (ERROR_RED, 0xea39)
@@ -105,6 +203,7 @@ impl Details {
                 let warn = self.warn
                     && !(line.ends_with(" · confirmed by device")
                         || line.ends_with(" · Streaming from Emerald")
+                        || line.ends_with(" · Onboard Wave acknowledged")
                         || line == "Software keyboard settings saved");
                 let mut job = egui::text::LayoutJob::default();
                 job.wrap.max_width = width - 82.;
@@ -206,6 +305,30 @@ impl Details {
             });
         dismiss
     }
+}
+
+#[test]
+fn inline_feedback_is_bound_to_its_card_and_finishes_only_once() {
+    let mut profile = Preset {
+        name: "Default".into(),
+        ..Default::default()
+    };
+    profile.assignments.insert("mouse".into(), vec![]);
+    let mut batch = Batch::new(
+        Target::Profile(Some("mouse".into()), "Default".into()),
+        vec![],
+    );
+    assert!(batch.matches(&profile) && batch.running());
+    profile.assignments.clear();
+    assert!(!batch.matches(&profile));
+    profile.assignments.insert("keyboard".into(), vec![]);
+    assert!(!batch.matches(&profile));
+    batch.finish(0);
+    batch.finish(1);
+    assert!(batch.issues.is_empty() && !batch.running());
+    let mut scene = Batch::new(Target::Scene, vec![]);
+    scene.finish(1);
+    assert!(!scene.issues.is_empty());
 }
 
 #[test]

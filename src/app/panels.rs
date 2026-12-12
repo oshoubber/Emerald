@@ -55,7 +55,7 @@ impl App {
             } else {
                 396.
             }
-        } else if matches!(m, Overlay::Scenes | Overlay::SceneReview) {
+        } else if matches!(m, Overlay::Scenes) {
             554.
         } else if matches!(m, Overlay::Options) {
             584.
@@ -116,7 +116,6 @@ impl App {
             }
             let heading = match &m {
                 Overlay::Scenes => "Lighting scenes",
-                Overlay::SceneReview => "Apply lighting scene",
                 Overlay::Profile(tasks) if tasks.len() > 1 => "Save session",
                 Overlay::Profile(_) => "New device profile",
                 Overlay::Setup(None) => "New setup",
@@ -170,7 +169,6 @@ impl App {
             );
             match &m {
                 Overlay::Scenes => self.scene_library(u, body),
-                Overlay::SceneReview => self.scene_review(u, body),
                 Overlay::Options => self.options(u, body),
                 Overlay::Pairing => self.pairing(u, body),
                 Overlay::LightingBatch => self.lighting_batch(
@@ -582,7 +580,14 @@ impl App {
                 glyph(p, box_.right_center() - vec2(18., 0.), 0xe73e, 13., ACC);
             }
             if a.clicked() && !*closing {
-                if matches!(op, Change::Light(Effect::Wave, _)) {
+                if selected
+                    && matches!(op, Change::Light(..))
+                    && let Some(current) = lighting::source_change(d, s)
+                {
+                    // Re-selecting the active effect makes it shareable without
+                    // resetting the chosen speed or color to a default.
+                    s.edit(current);
+                } else if matches!(op, Change::Light(Effect::Wave, _)) {
                     if crate::hardware::wave::supported(d) {
                         s.edit(Change::TimedWave(WAVE_DEFAULT));
                     } else if !d.wave_speed() {
@@ -707,9 +712,11 @@ impl App {
             (status.heading().to_string(), ERROR_RED)
         } else if let Some(s) = services {
             if managed && s.paused {
-                ("Services paused".into(), ACC)
+                ("Paused".into(), ACC)
             } else if managed {
-                ("Restore needed".into(), ORANGE)
+                ("Partly paused".into(), ORANGE)
+            } else if s.sign_in && s.running == 0 {
+                ("Starts at sign-in".into(), ORANGE)
             } else if s.installed == 0 {
                 (status.heading().to_string(), MUTED)
             } else if s.running == 0 {
@@ -733,7 +740,8 @@ impl App {
         };
         title(p, x, y + 201., "Razer Synapse", 17., WHITE);
         right(p, r.right(), y + 201., &summary, 14., tint);
-        let available = services.is_some_and(|s| s.managed || (s.installed > 0 && !s.paused));
+        let available =
+            services.is_some_and(|s| s.managed || s.sign_in || (s.installed > 0 && !s.paused));
         let show_switch = available && (!blocked || managed);
         if show_switch {
             let name = "Pause Razer services";
@@ -752,16 +760,16 @@ impl App {
             (Some(false), _, _) => ("Restoring the previous startup settings…", ICE),
             (_, Some(msg), _) => (msg, ORANGE),
             (_, _, Some(s)) if managed && !s.paused => (
-                "Switch off to restore saved service settings before trying again.",
+                "Switch off, then on again to include Game Manager and your Razer sign-in entry.",
                 ORANGE,
             ),
             _ if blocked => (status.hint(), ERROR_RED),
             _ if managed => (
-                "Paused for all users, even after restart. Switch off to restore the previous startup settings and running services.",
+                "Synapse and Chroma won’t start at sign-in. Razer services are paused for all users. Switch off to restore both.",
                 MUTED,
             ),
             _ if show_switch => (
-                "Stops Chroma, Experience, Elevation and the updater for all users until switched off, even after restart.",
+                "Pauses Synapse and Chroma at sign-in for you, plus Razer services including Game Manager for all users.",
                 MUTED,
             ),
             (_, _, Some(s)) if s.paused => (
@@ -1035,34 +1043,54 @@ fn mouse_dropdowns_stage_the_clicked_row_and_close() {
             Change::TrackingDistance(TrackingDistance::High),
         ),
     ] {
-        let ctx = Context::default();
-        setup(&ctx);
-        let count = menu.count(&device);
-        let height = choice_height(count);
-        let rect = at(10., 10., 270., 16. + count as f32 * height);
-        let pos = pos2(rect.center().x, rect.bottom() - 8. - height * 0.5);
         let mut draft = Draft::default();
-        let mut closing = false;
-        for pressed in [None, Some(true), Some(false)] {
-            let mut input = RawInput::default();
-            input.events.push(Event::PointerMoved(pos));
-            if let Some(pressed) = pressed {
-                input.events.push(Event::PointerButton {
-                    pos,
-                    button: PointerButton::Primary,
-                    pressed,
-                    modifiers: Modifiers::NONE,
-                });
-            }
-            let _ = ctx.run(input, |ctx| {
-                CentralPanel::default().show(ctx, |u| {
-                    App::choice_rows(u, rect, &device, menu, &mut draft, &mut closing)
-                });
-            });
-        }
-        assert!(closing);
+        click_last_choice(&device, menu, &mut draft);
         assert_eq!(draft.staged, vec![expected]);
     }
+}
+
+#[test]
+fn reselecting_a_running_effect_stages_its_actual_speed_and_color_for_sharing() {
+    let mut mat = studio::demo_devices().remove(4);
+    mat.effects = vec![Effect::Static, Effect::Breathing];
+    let effect = Change::PacedEffect(Effect::Breathing, [25, 105, 94], 65);
+    let mut draft = Draft::default();
+    draft.edit(effect.clone());
+    draft.live = draft.value();
+    draft.applied(&effect);
+    draft.result = Some(("Lighting · Streaming from Emerald".into(), false));
+    click_last_choice(&mat, ChoiceMenu::Effects, &mut draft);
+    assert!(draft.result.is_none());
+    assert_eq!(draft.staged, vec![effect]);
+}
+
+#[cfg(test)]
+fn click_last_choice(device: &Device, menu: ChoiceMenu, draft: &mut Draft) {
+    let ctx = Context::default();
+    setup(&ctx);
+    let count = menu.count(device);
+    let height = choice_height(count);
+    let rect = at(10., 10., 270., 16. + count as f32 * height);
+    let pos = pos2(rect.center().x, rect.bottom() - 8. - height * 0.5);
+    let mut closing = false;
+    for pressed in [None, Some(true), Some(false)] {
+        let mut input = RawInput::default();
+        input.events.push(Event::PointerMoved(pos));
+        if let Some(pressed) = pressed {
+            input.events.push(Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+        }
+        let _ = ctx.run(input, |ctx| {
+            CentralPanel::default().show(ctx, |u| {
+                App::choice_rows(u, rect, device, menu, draft, &mut closing)
+            });
+        });
+    }
+    assert!(closing);
 }
 
 fn scroll_text(u: &mut Ui, r: Rect, msg: &str) {

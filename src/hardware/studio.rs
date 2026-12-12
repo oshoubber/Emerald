@@ -1,9 +1,9 @@
-//! Studio resolves one assignment per physical LED. A single set of input
+//! Studio composites visible layers per physical LED. A single set of input
 //! samples drives every assignment on a device at the shared frame time.
 use super::*;
 use crate::{
     hardware::{BASE_STATION, DOCK, FIREFLY, KEYBOARD, SEIREN},
-    model::{Brush, Device},
+    model::{Blend, Brush, Device},
 };
 use std::f32::consts::TAU;
 
@@ -34,21 +34,35 @@ impl Inputs {
             effect,
             ..Brush::default()
         };
-        let brushes = scene.map_or(std::slice::from_ref(&fallback), |s| &s.leds);
-        for (i, b) in brushes.iter().enumerate() {
-            if b.intensity == 0 || (brushes.len() == 132 && !physical_key(i)) {
+        let count = scene.map_or(1, |s| s.leds.len());
+        for i in 0..count {
+            if count == 132 && !physical_key(i) {
                 continue;
             }
-            inputs.still &= matches!(b.effect, Effect::Static | Effect::Off);
-            match b.effect {
-                Effect::AudioMeter => inputs.meters += 1,
-                Effect::Ambient => inputs.display = true,
-                Effect::Reactive | Effect::Ripple => {
-                    let life = 100. / f32::from(b.speed.max(20));
-                    inputs.press_life = Some(inputs.press_life.unwrap_or(0.).max(life));
+            let mut meter = false;
+            let mut include = |b: &Brush| {
+                if b.intensity == 0 {
+                    return;
                 }
-                _ => {}
+                inputs.still &= matches!(b.effect, Effect::Static | Effect::Off);
+                match b.effect {
+                    Effect::AudioMeter => meter = true,
+                    Effect::Ambient => inputs.display = true,
+                    Effect::Reactive | Effect::Ripple => {
+                        let life = 100. / f32::from(b.speed.max(20));
+                        inputs.press_life = Some(inputs.press_life.unwrap_or(0.).max(life));
+                    }
+                    _ => {}
+                }
+            };
+            if let Some(scene) = scene {
+                for (b, _, _) in scene.stack(i) {
+                    include(b);
+                }
+            } else {
+                include(&fallback);
             }
+            inputs.meters += usize::from(meter);
         }
         inputs
     }
@@ -99,8 +113,35 @@ fn projection(pid: u16, [x, y]: rings::Point, angle: u16) -> (f32, f32) {
     ((0.5 + u * 0.5).clamp(0., 1.), (0.5 + v * 0.5).clamp(0., 1.))
 }
 
+fn composite(base: Rgb, color: Rgb, mode: Blend, opacity: u8) -> Rgb {
+    let result = match mode {
+        Blend::Normal => color,
+        Blend::Add => std::array::from_fn(|i| base[i].saturating_add(color[i])),
+        Blend::Multiply => {
+            std::array::from_fn(|i| ((u16::from(base[i]) * u16::from(color[i]) + 127) / 255) as u8)
+        }
+        Blend::Screen => std::array::from_fn(|i| {
+            255 - ((u16::from(255 - base[i]) * u16::from(255 - color[i]) + 127) / 255) as u8
+        }),
+    };
+    if opacity == 100 {
+        result
+    } else {
+        blend(base, result, f32::from(opacity) / 100.)
+    }
+}
+
 impl Frame {
-    pub(super) fn paint(&self, b: &Brush, led: usize, p: rings::Point, demo: bool) -> Rgb {
+    pub(super) fn compose(&self, scene: &Scene, led: usize, p: rings::Point, demo: bool) -> Rgb {
+        if scene.layers.is_empty() {
+            return self.paint(&scene.leds[led], led, p, demo);
+        }
+        scene.stack(led).fold([0; 3], |base, (b, mode, opacity)| {
+            composite(base, self.paint(b, led, p, demo), mode, opacity)
+        })
+    }
+
+    fn paint(&self, b: &Brush, led: usize, p: rings::Point, demo: bool) -> Rgb {
         if b.intensity == 0 || (self.pid == KEYBOARD && !physical_key(led)) {
             return [0; 3];
         }
@@ -185,9 +226,10 @@ impl Scene {
         };
         if let Some(life) = inputs.press_life {
             let reactive = || {
-                self.leds.iter().enumerate().filter_map(|(i, b)| {
-                    (b.effect == Effect::Reactive
-                        && b.intensity > 0
+                self.leds.iter().enumerate().filter_map(|(i, _)| {
+                    (self
+                        .stack(i)
+                        .any(|(b, _, _)| b.effect == Effect::Reactive && b.intensity > 0)
                         && physical_key(i)
                         && !matches!(i, 121 | 122))
                     .then_some(i)
@@ -224,7 +266,7 @@ impl Scene {
         self.leds
             .iter()
             .enumerate()
-            .map(|(led, b)| frame.paint(b, led, d.led_point(led), true))
+            .map(|(led, _)| frame.compose(self, led, d.led_point(led), true))
             .collect()
     }
 }
@@ -238,6 +280,7 @@ impl Frame {
         time: f32,
     ) -> Self {
         let scene = Scene {
+            layers: vec![],
             name: "Demo".into(),
             leds,
         };
@@ -278,6 +321,7 @@ mod tests {
             ..Default::default()
         };
         let mut scene = Scene {
+            layers: vec![],
             name: "Desk".into(),
             leds: vec![Brush::default(); 132],
         };
@@ -323,6 +367,7 @@ mod tests {
     #[test]
     fn studio_opens_only_required_sources_including_mixed_ones() {
         let mut scene = Scene {
+            layers: vec![],
             name: String::new(),
             leds: vec![Brush::default(); 8],
         };
@@ -348,6 +393,7 @@ mod tests {
     #[test]
     fn studio_hidden_cells_cannot_trigger_capture() {
         let mut s = Scene {
+            layers: vec![],
             name: String::new(),
             leds: vec![Brush::default(); 132],
         };
@@ -390,6 +436,7 @@ mod tests {
             };
             assert_eq!(d.led_count(), start + count);
             let scene = Scene {
+                layers: vec![],
                 name: String::new(),
                 leds: vec![brush; d.led_count()],
             };
@@ -423,6 +470,7 @@ mod tests {
         };
         let sample = |b: Brush| {
             let scene = Scene {
+                layers: vec![],
                 name: String::new(),
                 leds: vec![b; d.led_count()],
             };
@@ -443,6 +491,98 @@ mod tests {
             },
         ] {
             assert_ne!(normal, sample(variant));
+        }
+    }
+
+    #[test]
+    fn hidden_inputs_and_empty_masks_do_not_start_samplers() {
+        use crate::model::EffectLayer;
+        let mut scene = Scene {
+            leds: vec![Brush {
+                effect: Effect::Ambient,
+                ..Default::default()
+            }],
+            ..Scene::default()
+        };
+        for effect in [Effect::AudioMeter, Effect::Ripple, Effect::Static] {
+            scene.layers.push(EffectLayer {
+                brush: Brush {
+                    effect,
+                    ..Default::default()
+                },
+                zones: vec![true],
+                blend: if effect == Effect::Static {
+                    Blend::Normal
+                } else {
+                    Blend::Screen
+                },
+                opacity: 100,
+                hidden: false,
+            });
+        }
+        let inputs = |s: &Scene| Inputs::new(Effect::Off, Some(s));
+        let covered = inputs(&scene);
+        assert!(
+            covered.still
+                && !covered.display
+                && covered.meters == 0
+                && covered.press_life.is_none()
+        );
+        scene.layers[2].opacity = 50;
+        let mixed = inputs(&scene);
+        assert!(!mixed.still && mixed.display && mixed.meters == 1 && mixed.press_life.is_some());
+        scene.layers[0].hidden = true;
+        scene.layers[1].opacity = 0;
+        let hidden = inputs(&scene);
+        assert!(hidden.display && hidden.meters == 0 && hidden.press_life.is_none());
+    }
+
+    #[test]
+    fn studio_preview_and_stream_blend_the_same_pixels() {
+        let d = Device {
+            pid: KEYBOARD,
+            kind: Kind::Keyboard,
+            effects: vec![Effect::Wave],
+            ..Default::default()
+        };
+        let mut s = Scene {
+            leds: vec![
+                Brush {
+                    color: [50, 10, 20],
+                    ..Default::default()
+                };
+                132
+            ],
+            ..Default::default()
+        };
+        let old = serde_json::to_string(&s).unwrap();
+        assert!(!old.contains("layers"));
+        assert_eq!(serde_json::from_str::<Scene>(&old).unwrap(), s);
+        s.layers.push(crate::model::EffectLayer {
+            brush: Brush {
+                color: [250, 90, 200],
+                ..Default::default()
+            },
+            zones: vec![true; 132],
+            blend: Blend::Normal,
+            opacity: 50,
+            hidden: false,
+        });
+        for (mode, expected) in [
+            (Blend::Normal, [150, 50, 110]),
+            (Blend::Screen, [151, 53, 112]),
+            (Blend::Add, [153, 55, 120]),
+            (Blend::Multiply, [50, 7, 18]),
+        ] {
+            s.layers[0].blend = mode;
+            let pic = s.preview(&d, 0.0);
+            let f = Frame {
+                pid: d.pid,
+                scene: Some(Arc::new(s.clone())),
+                ..Frame::default()
+            };
+            assert_eq!(pic[68], expected, "{mode:?}");
+            assert_eq!(f.rgb(2, 22, 0.1, 68), pic[68]);
         }
     }
 }

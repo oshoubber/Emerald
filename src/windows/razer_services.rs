@@ -1,5 +1,6 @@
-//! Opt-in Windows service control for the six background components in Preferences.
+//! Opt-in Windows service and per-user Razer startup control in Preferences.
 //! Only the short-lived helper requests elevation. It accepts no paths or service names.
+mod sign_in;
 use std::{
     io,
     os::windows::ffi::OsStrExt,
@@ -24,7 +25,8 @@ const PAUSE: &str = "--pause-razer-background";
 const RESTORE: &str = "--restore-razer-background";
 // Fixed service keys, never display-name patterns. No drivers or shared hosts.
 // Stop the updater before the other components and restore in reverse order.
-const SERVICES: [(&str, &str); 6] = [
+// StartupV1 stores these by position. Append only.
+const SERVICES: [(&str, &str); 7] = [
     ("RGS", "RGSUpdater.exe"),
     ("RazerExperienceService", "RazerExperienceService.exe"),
     (
@@ -34,6 +36,7 @@ const SERVICES: [(&str, &str); 6] = [
     ("Razer Chroma SDK Server", "RzSDKServer.exe"),
     ("Razer Chroma SDK Service", "RzSDKService.exe"),
     ("Razer Elevation Service", "razer_elevation_service.exe"),
+    ("Razer Game Manager Service 3", "GameManagerService3.exe"),
 ];
 const KEY: *const u16 = w!(r"SOFTWARE\Emerald\RazerPause");
 const BACKUP: *const u16 = w!("StartupV1");
@@ -133,6 +136,17 @@ fn valid_record(record: u8) -> bool {
         || mode == SERVICE_AUTO_START
         || (mode == SERVICE_DEMAND_START && record & DELAYED == 0)
 }
+fn decode_record(bytes: &[u8]) -> io::Result<Saved> {
+    // Early v0.2.0 pauses predate Game Manager. Never infer an original
+    // startup mode for a service the old version didn't touch.
+    if !matches!(bytes.len(), 6 | 7) || !bytes.iter().copied().all(valid_record) {
+        return Err(io::Error::other("Invalid startup backup"));
+    }
+    let mut saved = [0; SERVICES.len()];
+    saved[..bytes.len()].copy_from_slice(bytes);
+    Ok(saved)
+}
+
 fn backup() -> io::Result<Option<Saved>> {
     let mut bytes = [0u8; SERVICES.len()];
     let mut size = bytes.len() as u32;
@@ -149,12 +163,7 @@ fn backup() -> io::Result<Option<Saved>> {
     };
     match code {
         ERROR_FILE_NOT_FOUND => Ok(None),
-        ERROR_SUCCESS
-            if size as usize == bytes.len() && bytes.iter().copied().all(valid_record) =>
-        {
-            Ok(Some(bytes))
-        }
-        ERROR_SUCCESS => Err(io::Error::other("Invalid startup backup")),
+        ERROR_SUCCESS => decode_record(&bytes[..size as usize]).map(Some),
         _ => Err(io::Error::from_raw_os_error(code as i32)),
     }
 }
@@ -291,11 +300,14 @@ pub struct Summary {
     pub running: usize,
     pub managed: bool,
     pub paused: bool,
+    pub sign_in: bool,
 }
 pub fn inspect() -> io::Result<Summary> {
     let scm = manager()?;
+    let startup = sign_in::read()?;
     let mut s = Summary {
-        managed: backup()?.is_some(),
+        managed: backup()?.is_some() || startup.saved.is_some(),
+        sign_in: startup.current.is_some(),
         ..Default::default()
     };
     let mut paused = 0;
@@ -307,13 +319,13 @@ pub fn inspect() -> io::Result<Summary> {
             paused += usize::from(state.paused());
         }
     }
-    s.paused = s.installed > 0 && paused == s.installed;
+    s.paused = !s.sign_in && (s.installed > 0 || s.managed) && paused == s.installed;
     Ok(s)
 }
 
 // Keep the recovery record until every service was restored, including
 // across a PC restart or an interrupted UAC helper.
-fn restore(scm: &Handle, saved: Saved) -> io::Result<()> {
+fn restore(scm: &Handle, saved: Saved, keep: Option<&Saved>) -> io::Result<()> {
     let mut failed = false;
     for (i, entry) in saved.into_iter().enumerate().rev() {
         if entry == 0 {
@@ -347,20 +359,19 @@ fn restore(scm: &Handle, saved: Saved) -> io::Result<()> {
     if failed {
         return Err(io::Error::other("Restore incomplete"));
     }
-    save(None)
+    save(keep)
+}
+
+fn merge_originals(previous: Option<Saved>, changes: Saved) -> Saved {
+    let old = previous.unwrap_or_default();
+    std::array::from_fn(|i| if old[i] == 0 { changes[i] } else { old[i] })
 }
 
 fn update(pause: bool) -> io::Result<()> {
     let scm = manager()?;
-    if let Some(saved) = backup()? {
-        return if pause {
-            Err(io::Error::other("Already managed"))
-        } else {
-            restore(&scm, saved)
-        };
-    }
+    let previous = backup()?;
     if !pause {
-        return Ok(());
+        return previous.map_or(Ok(()), |saved| restore(&scm, saved, None));
     }
     if !matches!(
         super::synapse::status(),
@@ -368,9 +379,9 @@ fn update(pause: bool) -> io::Result<()> {
     ) {
         return Err(io::Error::other("Exit Synapse first"));
     }
-    let mut saved = [0; SERVICES.len()];
+    let mut changes = [0; SERVICES.len()];
     let mut targets = Vec::new();
-    for (i, entry) in saved.iter_mut().enumerate() {
+    for (i, entry) in changes.iter_mut().enumerate() {
         let Some(h) = open(&scm, i, true)? else {
             continue;
         };
@@ -380,8 +391,9 @@ fn update(pause: bool) -> io::Result<()> {
         }
     }
     if targets.is_empty() {
-        return Err(io::Error::other("No eligible services"));
+        return Ok(());
     }
+    let saved = merge_originals(previous, changes);
     pause_transaction(
         &targets,
         || save(Some(&saved)),
@@ -393,7 +405,7 @@ fn update(pause: bool) -> io::Result<()> {
             }
             Ok(())
         },
-        || restore(&scm, saved),
+        || restore(&scm, changes, previous.as_ref()),
     )
 }
 
@@ -435,6 +447,33 @@ pub fn change(pause: bool) -> i32 {
         CloseHandle(lock);
         i32::from(!success)
     }
+}
+
+// Keep HKCU work in the requesting account. UAC may use another administrator's credentials.
+fn set_pause(pause: bool) -> io::Result<()> {
+    let startup = sign_in::read()?;
+    if pause {
+        let changed = startup.pause()?;
+        if let Err(error) = elevate(true) {
+            if changed {
+                sign_in::read()?.restore()?;
+            }
+            return Err(error);
+        }
+    } else {
+        if backup()?.is_some() {
+            elevate(false)?;
+        }
+        sign_in::read()?.restore()?;
+    }
+    Ok(())
+}
+
+pub fn extend_pause() -> io::Result<()> {
+    if backup()?.is_none() {
+        return Err(io::Error::other("No active pause to extend"));
+    }
+    set_pause(true)
 }
 
 fn elevate(pause: bool) -> io::Result<()> {
@@ -522,7 +561,7 @@ impl Control {
         let ctx = ctx.clone();
         self.pending = Some(std::thread::spawn(move || {
             let error = request.and_then(|pause| {
-                elevate(pause).err().map(|e| {
+                set_pause(pause).err().map(|e| {
                     if e.raw_os_error() == Some(ERROR_CANCELLED as i32) {
                         "Canceled. No settings changed."
                     } else if pause {
@@ -552,7 +591,9 @@ mod tests {
     #[test]
     fn every_partial_pause_rolls_back_and_failed_backup_changes_nothing() {
         use std::cell::RefCell;
-        for fail in 0..=13 {
+        let n = SERVICES.len();
+        let targets: Vec<_> = (1..=n).collect();
+        for fail in 0..=2 * n + 1 {
             let steps = RefCell::new(Vec::new());
             let attempt = |i: usize| {
                 steps.borrow_mut().push(i);
@@ -563,18 +604,18 @@ mod tests {
                 }
             };
             let result = pause_transaction(
-                &[1, 2, 3, 4, 5, 6],
+                &targets,
                 || attempt(0),
                 |i| attempt(*i),
-                |i| attempt(i + 6),
-                || attempt(14),
+                |i| attempt(i + n),
+                || attempt(2 * n + 2),
             );
-            let mut expected: Vec<_> = (0..=fail.min(12)).collect();
-            if (1..=12).contains(&fail) {
-                expected.push(14);
+            let mut expected: Vec<_> = (0..=fail.min(2 * n)).collect();
+            if (1..=2 * n).contains(&fail) {
+                expected.push(2 * n + 2);
             }
             assert_eq!(steps.into_inner(), expected);
-            assert_eq!(result.is_ok(), fail == 13);
+            assert_eq!(result.is_ok(), fail == 2 * n + 1);
         }
     }
 
@@ -622,7 +663,19 @@ mod tests {
             "RGSUpdater.exe"
         ));
         assert!(!expected_image(r"RGSUpdater.exe", "RGSUpdater.exe"));
-        assert_eq!(SERVICES.len(), 6);
+        assert_eq!(SERVICES.len(), 7);
+    }
+
+    #[test]
+    fn expanding_pause_keeps_the_six_original_service_settings() {
+        let initial = decode_record(&[10, 10, 10, 10, 10, 11]).unwrap();
+        assert_eq!(initial[6], 0);
+        let extended = merge_originals(Some(initial), [2, 0, 0, 0, 0, 0, 10]);
+        assert_eq!(extended, [10, 10, 10, 10, 10, 11, 10]);
+        assert_eq!(decode_record(&extended).unwrap(), extended);
+        assert!(decode_record(&[0; 5]).is_err());
+        assert!(decode_record(&[0; 8]).is_err());
+        assert!(decode_record(&[0, 0, 0, 0, 0, 0, 255]).is_err());
     }
 
     #[test]
