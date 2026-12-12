@@ -311,6 +311,22 @@ fn merge_connection_routes(
     }
 }
 
+#[cfg(any(test, feature = "visual-fixtures"))]
+pub(crate) fn preview_device(pid: u16) -> Option<Device> {
+    let entry = catalog::lookup(pid)?;
+    let lighting = Lighting::for_pid(pid);
+    Some(Device {
+        brightness: lighting.is_some(),
+        effects: lighting.map_or_else(Vec::new, |l| l.effects()),
+        pid,
+        name: entry.name.into(),
+        kind: entry.kind,
+        connection: entry.link.label().into(),
+        key: format!("sample-{pid:04x}"),
+        ..Device::default()
+    })
+}
+
 pub fn discover() -> Result<Vec<Device>, String> {
     let mut found = Vec::new();
     let mut routes = BTreeMap::new();
@@ -637,6 +653,41 @@ fn keyboard_packets(colors: &[[u8; 3]], lighting: &Lighting) -> Result<Vec<[u8; 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn published_compatibility_matches_available_controls() {
+        let mut catalog: BTreeMap<_, _> = (0..=u16::MAX)
+            .filter_map(|pid| catalog::lookup(pid).map(|entry| (pid, entry)))
+            .collect();
+        let mut counts = [0; 3];
+        for row in include_str!("../../docs/lighting-compatibility.md")
+            .lines()
+            .filter_map(|line| line.strip_prefix("| 0x"))
+        {
+            let mut cells = row.split(" | ");
+            let pid = u16::from_str_radix(cells.next().unwrap(), 16).unwrap();
+            let entry = catalog
+                .remove(&pid)
+                .expect("unknown or duplicate product ID");
+            assert_eq!(cells.next(), Some(entry.name));
+            let controls = cells.nth(1).unwrap();
+            let (expected, category) = match pid {
+                KEYBOARD => ("Keys + lighting", 0),
+                0x00a4 => ("Dock + lighting", 0),
+                0x00aa | 0x00ab => ("Mouse + lighting", 0),
+                _ if Lighting::for_pid(pid).is_some() => ("Lighting", 0),
+                _ if direct::device(pid, &[]).is_some() => ("DPI, polling, sleep", 1),
+                _ => ("Preview only", 2),
+            };
+            assert_eq!(controls, expected, "{pid:04X} {}", entry.name);
+            counts[category] += 1;
+        }
+        assert!(
+            catalog.is_empty(),
+            "missing product IDs in the compatibility table"
+        );
+        assert_eq!(counts, [73, 7, 203], "update published coverage counts");
+    }
 
     #[test]
     fn keyboard_reactive_reads_back_exact_color() {

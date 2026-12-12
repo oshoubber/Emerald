@@ -132,10 +132,7 @@ impl eframe::App for App {
             self.phase += ctx.input(|i| i.unstable_dt.min(0.06));
             let floating_model = symbol
                 && self.hologram.is_some()
-                && self.devices.iter().any(|d| {
-                    d.key == self.device
-                        && crate::graphics::products::Product::identify(d).is_some()
-                });
+                && self.devices.iter().any(|d| d.key == self.device);
             // Only idle animation is paced here. Input, camera drags and
             // transitions continue to request immediate repaints.
             ctx.request_repaint_after(idle_delay(
@@ -161,6 +158,10 @@ impl eframe::App for App {
                 } else {
                     stage.black(&p, r);
                 }
+            }
+            #[cfg(feature = "visual-fixtures")]
+            if self.snapshot_mode && self.preview_sheet(&p, r, now) {
+                return;
             }
             let border_size = if r.width() < 1000. { 18. } else { 30. };
             self.header(u, r, now);

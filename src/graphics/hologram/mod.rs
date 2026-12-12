@@ -20,18 +20,66 @@ pub struct View {
     pub lift: f32,
 }
 
+// Physical extents in model space. Used for projection, lighting scale and
+// the bounds of rotated landscape previews.
+impl Product {
+    fn dimensions(self) -> [f32; 3] {
+        use Product::*;
+        match self {
+            Keyboard(layout) => [layout.width(), 166., 26.],
+            Extended => [920., 308., 18.],
+            Firefly => [355., 270., 18.],
+            Mouse(_) => [86., 126., 65.],
+            Dock | Cradle => [76., 100., 56.],
+            Stand | RoundStand | Mic | DesktopMic { .. } => [130., 130., 230.],
+            Headset(_) => [216., 210., 244.],
+            Speakers => [252., 116., 166.],
+            Soundbar => [394., 72., 68.],
+            Earbuds => [128., 60., 87.],
+            Keypad => [154., 202., 60.],
+            Laptop => [360., 274., 244.],
+            LaptopStand => [286., 202., 80.],
+            Hub => [180., 88., 38.],
+            Pad => [110., 110., 20.],
+            Bungee => [95., 122., 146.],
+            Monitor => [500., 158., 352.],
+            Tower => [137., 220., 245.],
+            Module => [90., 68., 26.],
+        }
+    }
+    fn range(self) -> f32 {
+        self.dimensions().into_iter().fold(0., f32::max)
+    }
+}
+
 impl View {
     // A plan view for desktop devices. Tall devices need an elevation to
     // keep the stand, microphone and ports visible instead of just the cap.
     pub fn still(model: Product) -> (Self, Vec2) {
         let (tilt, zoom, size) = match model {
-            Product::Basilisk => (0., 2.32, vec2(224., 326.)),
-            Product::Keyboard => (0., 1.14, vec2(550., 218.)),
+            Product::BASILISK => (0., 2.32, vec2(224., 326.)),
+            Product::Keyboard(layout) => (0., (520. / layout.width()).min(1.55), vec2(550., 290.)),
             Product::Dock => (0., 2.86, vec2(222., 314.)),
             Product::Stand => (1.34, 1.12, vec2(174., 324.)),
             Product::Mic => (1.46, 1.24, vec2(166., 316.)),
             Product::Firefly => (0., 1.04, vec2(402., 304.)),
             Product::Extended => (0., 0.56, vec2(546., 196.)),
+            Product::Laptop => (1.12, 1.12, vec2(444., 382.)),
+            _ => {
+                let [w, h, d] = model.dimensions();
+                let width = if model.wide() { 492. } else { 304. };
+                let height = if model.upright() { d } else { h };
+                let zoom = (width / w).min(292. / height);
+                (
+                    if model.upright() {
+                        std::f32::consts::FRAC_PI_2
+                    } else {
+                        0.
+                    },
+                    zoom,
+                    vec2(w * zoom + 24., height * zoom + 24.),
+                )
+            }
         };
         (
             Self {
@@ -46,20 +94,43 @@ impl View {
 
     pub fn hero(model: Product) -> Self {
         let (height, rotation, zoom) = match model {
-            Product::Basilisk => (18., [-0.68, 0.51, 0.51], 2.54),
-            Product::Keyboard => (10., [-0.12, 0.55, 0.], 1.14),
+            Product::BASILISK => (18., [-0.68, 0.51, 0.51], 2.54),
+            Product::Keyboard(layout) => {
+                (10., [-0.12, 0.55, 0.], (520. / layout.width()).min(1.55))
+            }
             Product::Dock => (17., [-0.48, 0.94, 0.32], 3.30),
             Product::Stand => (119., [0., 1.19, 0.], 1.12),
             Product::Mic => (114., [0., 1.34, 0.], 1.24),
             Product::Firefly => (3., [-0.19, 0.84, 0.12], 1.08),
             Product::Extended => (3., [-0.12, 0.56, 0.1], 0.56),
+            Product::Mouse(_) => (22., [-0.65, 0.57, 0.49], 2.52),
+            Product::Headset(_) => (104., [0., 1.36, 0.], 1.23),
+            Product::DesktopMic { mini: true } => (92., [0., 1.31, 0.], 1.42),
+            Product::DesktopMic { mini: false } => (106., [0., 1.31, 0.], 1.32),
+            Product::RoundStand => (115., [0., 1.20, 0.], 1.16),
+            Product::Cradle => (25., [-0.4, 0.84, 0.32], 2.99),
+            Product::Speakers => (81., [0., 1.25, 0.], 1.22),
+            Product::Soundbar => (33., [0., 1.09, 0.], 1.25),
+            Product::Earbuds => (42., [-0.21, 0.82, 0.16], 2.05),
+            Product::Keypad => (26., [-0.22, 0.67, 0.16], 1.36),
+            Product::Laptop => (106., [0., 1.09, 0.], 1.02),
+            Product::LaptopStand => (38., [-0.3, 0.74, 0.1], 1.42),
+            Product::Hub => (18., [-0.39, 0.98, 0.19], 2.34),
+            Product::Pad => (9., [-0.16, 0.79, 0.16], 2.90),
+            Product::Bungee => (69., [0., 1.18, 0.], 1.83),
+            Product::Monitor => (172., [0., 1.36, 0.], 0.84),
+            Product::Tower => (120., [0., 1.28, 0.], 0.98),
+            Product::Module => (13., [-0.49, 0.82, 0.25], 3.08),
         };
         Self {
             origin: [0., 0., height],
             rotation,
             yaw: match model {
                 Product::Stand => 0.60,
-                Product::Mic => 0.23,
+                Product::Mic | Product::DesktopMic { .. } | Product::Speakers => 0.23,
+                Product::Headset(_) => 0.68,
+                Product::Tower | Product::Bungee | Product::RoundStand => 0.60,
+                Product::Laptop | Product::Monitor | Product::Soundbar => 0.32,
                 _ => 0.,
             },
             zoom,
@@ -100,12 +171,10 @@ impl View {
     // Wide objects can turn upright. Keep both ends above the light strip
     // throughout the turn without restricting the range of the drag.
     pub fn fit_wide(&mut self, model: Product) {
-        let [w, h, d] = match model {
-            Product::Keyboard => [228., 83., 13.],
-            Product::Extended => [460., 154., 9.],
-            Product::Firefly => [178., 135., 9.],
-            _ => return,
-        };
+        if !model.wide() {
+            return;
+        }
+        let [w, h, d] = model.dimensions().map(|value| value * 0.5);
         let m = self.basis();
         let height = w * m[1].abs() + h * m[4].abs() + d * m[7].abs();
         self.zoom = self.zoom.min(150. / height);
@@ -152,9 +221,9 @@ impl Scene {
 #[test]
 fn cached_motion_never_delays_rotation_or_assignments() {
     let scene = Scene {
-        model: Product::Basilisk,
+        model: Product::BASILISK,
         still: false,
-        view: View::hero(Product::Basilisk),
+        view: View::hero(Product::BASILISK),
         phase: 1.,
         emphasis: (0, 0.),
     };
@@ -415,14 +484,7 @@ impl Pipeline {
         let view = scene.view;
         let [x, y, z] = view.origin;
         let [sx, sy] = [size.x, size.y].map(|v| 2. * view.zoom / v);
-        let range = match scene.model {
-            Product::Keyboard => 456.,
-            Product::Extended => 920.,
-            Product::Firefly => 355.,
-            Product::Stand | Product::Mic => 230.,
-            Product::Dock => 100.,
-            Product::Basilisk => 126.,
-        };
+        let range = scene.model.range();
         unsafe {
             gl.bind_vertex_array(Some(self.vao));
             gl.bind_texture(glow::TEXTURE_2D, Some(self.color));

@@ -1,5 +1,8 @@
 //! Local coordinates are millimetres, with +Y towards the wrist and +Z up.
 use super::Product;
+use crate::graphics::products::{Board, Headset, Mouse};
+mod accessories;
+mod audio;
 use std::f32::consts::{FRAC_PI_2 as HALF_PI, PI, TAU};
 type V = [f32; 3];
 
@@ -20,6 +23,8 @@ const KEY: u8 = 6;
 const GRID: u8 = 7;
 const MESH: u8 = 8;
 const THUMB_GRIP: u8 = 9;
+const SIDE_MESH: u8 = 10;
+const SCREEN: u8 = 11;
 
 fn diff(a: V, b: V) -> V {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
@@ -39,13 +44,29 @@ impl Mesh {
     pub fn build(model: Product) -> Self {
         let mut m = Self::default();
         match model {
-            Product::Basilisk => m.basilisk(),
-            Product::Keyboard => m.keyboard(),
+            Product::Mouse(shape) => m.mouse(shape),
+            Product::Keyboard(layout) => m.keyboard(layout),
             Product::Dock => m.dock(),
             Product::Stand => m.stand(),
             Product::Mic => m.microphone(),
             Product::Firefly => m.mat(false),
             Product::Extended => m.mat(true),
+            Product::Headset(style) => m.headset(style),
+            Product::DesktopMic { mini } => m.desktop_mic(mini),
+            Product::Speakers => m.speakers(),
+            Product::Soundbar => m.soundbar(),
+            Product::Earbuds => m.earbuds(),
+            Product::Keypad => m.keypad(),
+            Product::Laptop => m.laptop(),
+            Product::Monitor => m.monitor(),
+            Product::RoundStand => m.round_stand(),
+            Product::Cradle => m.cradle(),
+            Product::Pad => m.pad(),
+            Product::Hub => m.hub(),
+            Product::LaptopStand => m.laptop_stand(),
+            Product::Tower => m.tower(),
+            Product::Bungee => m.bungee(),
+            Product::Module => m.module(),
         }
         m
     }
@@ -184,28 +205,52 @@ impl Mesh {
         }
     }
 
-    fn keyboard(&mut self) {
-        self.slab([0., 0., 5.], [456., 166., 10.], 9., FRAME, 0);
-        self.slab([0., 0., 10.], [448., 158., 3.], 7., DARK, 0);
-        self.slab([0., 79., 8.], [433., 2.8, 3.], 1.2, GLOW, 0);
+    fn keyboard(&mut self, layout: Board) {
+        let width = layout.width();
+        let small = matches!(layout, Board::Mini | Board::Compact65);
+        let compact = small || layout == Board::Compact75;
+        let height = if small {
+            116.
+        } else if compact {
+            138.
+        } else {
+            166.
+        };
+        self.slab([0., 0., 5.], [width, height, 10.], 9., FRAME, 0);
+        self.slab([0., 0., 10.], [width - 8., height - 8., 3.], 7., DARK, 0);
+        self.slab(
+            [0., height / 2. - 4., 8.],
+            [width - 23., 2.8, 3.],
+            1.2,
+            GLOW,
+            0,
+        );
+        let macros = matches!(layout, Board::Macro | Board::MacroPro);
+        let dx = 228. - width / 2. + if macros { 24. } else { 0. };
+        let dy = if compact && !small { 10. } else { 0. };
         let key = |m: &mut Self, x: f32, y: f32, w: f32, h: f32| {
+            let x = x + dx;
+            let y = y + dy;
             m.slab([x, y, 14.], [w, h, 4.], 2., GLOW, 0);
             m.slab([x, y, 19.], [w - 1.6, h - 1.6, 7.], 2., KEY, 0);
         };
-        for i in 0..13 {
-            let x = if i == 0 {
-                -210.
-            } else {
-                -174. + ((i - 1) % 4) as f32 * 19. + ((i - 1) / 4) as f32 * 83.
-            };
-            key(self, x, -64., 17.4, 16.);
+        if !small {
+            for i in 0..13 {
+                let x = if i == 0 {
+                    -210.
+                } else {
+                    -174. + ((i - 1) % 4) as f32 * 19. + ((i - 1) / 4) as f32 * 83.
+                };
+                key(self, x, if compact { -60. } else { -64. }, 17.4, 16.);
+            }
         }
-        // ANSI main block with staggered rows, navigation block and full numpad.
+        // The ANSI alphanumeric block uses 19 mm pitch across all layouts.
+        let arrows = matches!(layout, Board::Compact75 | Board::Compact65);
         for (i, (first, n, last)) in [
             (1., 12, 2.),
             (1.5, 12, 1.5),
             (1.75, 11, 2.25),
-            (2.25, 10, 2.75),
+            (2.25, 10, if arrows { 1.75 } else { 2.75 }),
         ]
         .into_iter()
         .enumerate()
@@ -226,9 +271,51 @@ impl Mesh {
             }
         }
         let mut x = -219.5;
-        for u in [1.5, 1., 1.5, 6., 1.5, 1., 1., 1.5] {
+        let bottom = if arrows {
+            [1.5, 1., 1.5, 6., 1., 1., 1., 1.]
+        } else {
+            [1.5, 1., 1.5, 6., 1.5, 1., 1., 1.5]
+        };
+        for u in bottom {
             key(self, x + u * 9.5, 39., u * 19. - 1.6, 17.4);
             x += u * 19.;
+        }
+        if arrows {
+            for row in 0..5 {
+                key(self, 75., -37. + row as f32 * 19., 17.4, 17.4);
+            }
+            for y in [20., 39.] {
+                key(self, 56., y, 17.4, 17.4);
+            }
+            if !small {
+                self.disc([75. + dx, -50., 15.], 9., 6., GLOW, 0);
+                self.disc([75. + dx, -50., 19.], 8.4, 6., FRAME, 0);
+            }
+        }
+        if compact {
+            return;
+        }
+        if macros {
+            for row in 0..5 {
+                key(self, -233., -37. + row as f32 * 19., 17., 17.4);
+            }
+            if layout == Board::MacroPro {
+                self.disc([-233. + dx, -64., 15.], 11., 6., GLOW, 0);
+                self.disc([-233. + dx, -64., 20.], 10.4, 7., FRAME, 0);
+                // Knurled edge of the control dial and three lateral switches.
+                self.patch([96, 1], RIB, 0, [32., 0.], |u, v| {
+                    [
+                        dx - 233. + 10.5 * (u * TAU).cos(),
+                        -64. + 10.5 * (u * TAU).sin(),
+                        17. + 6. * v,
+                    ]
+                });
+                for y in [-34., -9., 16.] {
+                    self.slab([-240., y, 6.], [3., 20., 6.], 1.5, FRAME, 0);
+                }
+            } else {
+                key(self, -233., -64., 17., 16.);
+            }
         }
         for row in 0..6 {
             let y = if row == 0 {
@@ -241,29 +328,44 @@ impl Mesh {
                     key(self, 84. + col as f32 * 19., y, 17.4, 17.4);
                 }
             }
-            if row == 0 {
+            if row == 0 || layout == Board::Tkl {
                 continue;
             }
             for col in 0..4 {
                 if (row == 5 && col == 1) || (col == 3 && (row == 3 || row == 5)) {
                     continue;
                 }
-                let dx = if row == 5 && col == 0 { 9.5 } else { 0. };
-                let dy = if col == 3 && row >= 2 { 9.5 } else { 0. };
+                let hx = if row == 5 && col == 0 { 9.5 } else { 0. };
+                let hy = if col == 3 && (row == 2 || row == 4) {
+                    9.5
+                } else {
+                    0.
+                };
                 key(
                     self,
-                    152. + col as f32 * 19. + dx,
-                    y + dy,
-                    17.4 + 2. * dx,
-                    17.4 + 2. * dy,
+                    152. + col as f32 * 19. + hx,
+                    y + hy,
+                    17.4 + hx * 2.,
+                    17.4 + hy * 2.,
                 );
             }
         }
-        for i in 0..4 {
-            let x = 150. + i as f32 * 19.;
-            let r = if i == 3 { 10.5 } else { 7. };
-            self.disc([x, -64., 14.], r, 5., GLOW, 0);
-            self.disc([x, -64., 18.], r - 1.5, 5., FRAME, 0);
+        if layout == Board::Elite {
+            for i in 0..4 {
+                let x = 150. + i as f32 * 19.;
+                let r = if i == 3 { 10.5 } else { 7. };
+                self.disc([x, -64., 14.], r, 5., GLOW, 0);
+                self.disc([x, -64., 18.], r, 5., FRAME, 0);
+            }
+        } else if macros {
+            for x in [149., 164., 179., 194.] {
+                key(self, x, -64., 13., 13.);
+            }
+            self.slab([213. + dx, -64., 17.], [9., 17., 11.], 3., RIB, 0);
+        } else if layout == Board::Full {
+            for x in [183., 194., 205.] {
+                self.disc([x, -64., 12.], 1.6, 1.6, MINT, 0);
+            }
         }
         self.slab([0., 62., 13.], [21., 3., 1.], 1., MINT, 0);
     }
@@ -358,12 +460,45 @@ impl Mesh {
         self.disc([0., 0., 3.], 8.6, 4., DARK, 0);
         self.transform(i, |[x, y, z]| [x, z, y], [0., 37., 114.]);
     }
-    fn basilisk(&mut self) {
+    fn mouse(&mut self, shape: Mouse) {
+        let original = shape == Mouse::Basilisk;
+        let shell = |u: f32, t: f32| {
+            if original {
+                return shell(u, t);
+            }
+            let tail = ((t - 0.63) / 0.37).max(0.);
+            let waist = (1. - ((t - 0.40) / 0.35).powi(2)).max(0.).powi(2);
+            let (half, curve, crest, lean, round) = match shape {
+                Mouse::Symmetric => (31., 3.6, 22., 0., 9.),
+                Mouse::Ergonomic => (33., 3.1, 26., 4.5, 12.),
+                Mouse::Compact => (30., 0.4, 24., 0., 18.),
+                Mouse::Mmo => (35., 1., 27., 2.1, 10.),
+                Mouse::Vertical => (32., 2., 26., 5., 14.),
+                _ => (31., 2., 24., 0., 12.),
+            };
+            let width = (half - curve * waist - 4. * (1. - t * 5.).max(0.).powi(2))
+                * (1. - tail * tail).max(0.).sqrt();
+            let nose = round * u.powi(4) + 5. * (1. - (u / 0.24).powi(2)).max(0.).powi(2);
+            let arch = (PI * t).sin();
+            [
+                width * u + lean * arch,
+                126. * t - 62. + nose * (1. - t / 0.4).max(0.).powi(2),
+                17. + crest * (2.48 * t).sin()
+                    - 24. * t.powi(8)
+                    - ((6. + 8. * arch) * (0.48 * u * u + 0.52 * u.powi(6)) + lean * u * arch)
+                        * (1. - tail.powi(4)),
+            ]
+        };
+        let shelf_width = match shape {
+            Mouse::Basilisk => 12.5,
+            Mouse::Mmo | Mouse::Vertical => 7.,
+            _ => 0.,
+        };
         // The thumb shelf flares from the waist, tapering underneath the left grip.
         let rim = |t: f32, side: f32, f: f32| {
             let [x, y, z] = shell(side, t);
             let waist = (1. - ((t - 0.55) / 0.39).powi(2)).max(0.).powi(2);
-            let shelf = if side < 0. { 12.5 * waist } else { 0. };
+            let shelf = if side < 0. { shelf_width * waist } else { 0. };
             [
                 x + side * (shelf * (1. - f).powi(5) - 2.8 * waist * (PI * f).sin()),
                 y,
@@ -415,7 +550,13 @@ impl Mesh {
             [x, y, z - 0.48]
         });
         // Distinct click plates, central wheel channel and curved palm rest.
-        let seam = |x: f32| 0.502 - 0.10 * x - 0.022 * x * x;
+        let seam = |x: f32| {
+            if original {
+                0.502 - 0.10 * x - 0.022 * x * x
+            } else {
+                0.47 - 0.044 * x * x
+            }
+        };
         for side in [-1., 1.] {
             self.patch(
                 [22, 40],
@@ -452,39 +593,70 @@ impl Mesh {
             [13.1 * a.cos(), 13.1 * a.sin(), v * 7.4 - 3.7]
         });
         self.transform(start, |[x, y, z]| [z, x, y], [0., -33., 28.5]);
-        for (y, slot) in [(-12., 106), (-2., 96)] {
+        let top = match shape {
+            Mouse::Basilisk | Mouse::Mmo => 2,
+            Mouse::Compact | Mouse::Vertical => 1,
+            _ => 0,
+        };
+        for (y, slot) in [(-12., 106), (-2., 96)].into_iter().take(top) {
             let z = shell(0., (y + 62.) / 126.)[2];
             self.slab([0., y, z + 0.45], [8.4, 8.3, 2.65], 1.9, FRAME, slot);
             self.slab([0., y, z + 1.85], [4., 0.65, 0.3], 0.32, MINT, slot);
         }
-        // Three separate thumb switches. The lower grip stays accessible in side view.
-        for (slot, y, z, length, high) in [
-            (15, -25., 11., 9., 13.),
-            (5, -10., 18., 16., 6.),
-            (4, 8., 19., 17., 6.),
-        ] {
+        // Side controls follow the shell contour. Only the Basilisk has a binding map.
+        let mut thumb = |slot, y: f32, z, length: f32, high: f32| {
             let x = rim((y + 62.) / 126., -1., 0.72)[0];
             let start = self.vertices.len();
             self.slab([0.; 3], [high, length, 4.], 2., FRAME, slot);
             self.slab([0., 0., -2.1], [0.65, length * 0.52, 0.36], 0.3, MINT, slot);
             self.transform(start, |[x, y, z]| [z, y, x], [x - 1., y, z]);
+        };
+        if shape == Mouse::Mmo {
+            for row in 0..3 {
+                for col in 0..4 {
+                    thumb(0, -19. + col as f32 * 10., 9. + row as f32 * 6.8, 9.1, 6.);
+                }
+            }
+        } else if shape != Mouse::Standard {
+            if original {
+                thumb(15, -25., 11., 9., 13.);
+            }
+            thumb(5, -10., 18., 16., 6.);
+            thumb(4, 8., 19., 17., 6.);
         }
         // Underside: low-friction feet, optical sensor, charging cover and profile key.
         for (y, w) in [(-43., 44.), (49., 37.)] {
             self.slab([0., y, -0.48], [w, 10., 1.1], 4., FRAME, 0);
         }
-        self.disc([0., 24., -0.56], 16.2, 1.5, FRAME, 0);
-        self.disc([0., 24., -1.32], 14., 0.5, DARK, 0);
-        for x in [-3.4, 3.4] {
-            self.disc([x, 24., -1.6], 1.2, 0.35, MINT, 0);
+        if original {
+            self.disc([0., 24., -0.56], 16.2, 1.5, FRAME, 0);
+            self.disc([0., 24., -1.32], 14., 0.5, DARK, 0);
+            for x in [-3.4, 3.4] {
+                self.disc([x, 24., -1.6], 1.2, 0.35, MINT, 0);
+            }
         }
         self.slab([0., -7., -0.5], [15., 19., 1.4], 5., FRAME, 0);
         self.disc([0., -7., -1.27], 4., 0.54, MINT, 0);
         self.disc([0., -7., -1.61], 2.9, 0.35, DARK, 0);
-        self.disc([-17., -22., -1.], 4.1, 2.1, FRAME, 14);
-        self.disc([-17., -22., -2.08], 1.75, 0.47, MINT, 14);
-        self.slab([17., -22., -0.8], [6., 15., 1.8], 2., DARK, 0);
-        self.slab([17., -20., -1.9], [5., 7., 1.1], 1.8, FRAME, 0);
+        if original {
+            self.disc([-17., -22., -1.], 4.1, 2.1, FRAME, 14);
+            self.disc([-17., -22., -2.08], 1.75, 0.47, MINT, 14);
+            self.slab([17., -22., -0.8], [6., 15., 1.8], 2., DARK, 0);
+            self.slab([17., -20., -1.9], [5., 7., 1.1], 1.8, FRAME, 0);
+        }
+        if shape == Mouse::Vertical || shape == Mouse::Compact {
+            for v in &mut self.vertices {
+                if shape == Mouse::Vertical {
+                    // Lean the upper shell toward the thumb while the feet stay level.
+                    v[0] -= 0.46 * v[2];
+                    v[2] *= 1.57;
+                    v[5] = (v[5] + 0.46 * v[3]) / 1.57;
+                } else {
+                    v[1] *= 0.84;
+                    v[4] /= 0.84;
+                }
+            }
+        }
     }
 }
 
@@ -559,8 +731,7 @@ mod tests {
 
     #[test]
     fn still_images_fit_without_cropping_at_the_fixed_projection() {
-        use Product::*;
-        for model in [Basilisk, Keyboard, Dock, Stand, Mic, Firefly, Extended] {
+        for model in Product::samples() {
             let (view, size) = super::super::View::still(model);
             assert_eq!(view.lift, 0.);
             for v in Mesh::build(model).vertices {
@@ -574,13 +745,37 @@ mod tests {
     }
 
     #[test]
+    fn keycaps_stay_inside_the_chassis() {
+        for model in Product::samples() {
+            if let Product::Keyboard(layout) = model {
+                for v in Mesh::build(model).vertices {
+                    if v[10] == KEY as f32 {
+                        assert!(
+                            v[0].abs() < layout.width() * 0.5 - 3.,
+                            "{layout:?} {:?}",
+                            &v[..3]
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn rotated_models_stay_inside_the_fixed_viewport() {
-        use Product::*;
-        for model in [Basilisk, Keyboard, Dock, Stand, Mic, Firefly, Extended] {
+        for model in Product::samples() {
             let mesh = Mesh::build(model);
             let mut view = super::super::View::hero(model);
             let zoom = view.zoom;
-            let wide = matches!(model, Keyboard | Firefly | Extended);
+            let wide = model.wide();
+            if !wide {
+                // A sphere around the pivot bounds every possible drag direction.
+                for v in &mesh.vertices {
+                    let delta = diff([v[0], v[1], v[2]], view.origin);
+                    let radius = delta.iter().map(|x| x * x).sum::<f32>().sqrt() * zoom;
+                    assert!(radius + 5. < 194., "{model:?} radius {radius}");
+                }
+            }
             for step in 0..32 {
                 view.orbit
                     .drag(egui::Vec2::angled(step as f32 * 0.18) * 0.40);
@@ -599,9 +794,8 @@ mod tests {
     }
 
     #[test]
-    fn all_seven_models_fit_their_viewports_with_finite_indexed_geometry() {
-        use Product::*;
-        for model in [Basilisk, Keyboard, Dock, Stand, Mic, Firefly, Extended] {
+    fn all_family_models_fit_their_viewports_with_finite_indexed_geometry() {
+        for model in Product::samples() {
             let mesh = Mesh::build(model);
             assert!(!mesh.vertices.is_empty() && !mesh.indices.is_empty());
             assert_eq!(mesh.indices.len() % 3, 0);
@@ -612,11 +806,7 @@ mod tests {
                     .all(|i| (*i as usize) < mesh.vertices.len())
             );
             let view = super::super::View::hero(model);
-            let limit = if matches!(model, Keyboard | Firefly | Extended) {
-                305.
-            } else {
-                202.
-            };
+            let limit = if model.wide() { 305. } else { 202. };
             for v in &mesh.vertices {
                 let pt = view.project([v[0], v[1], v[2]]);
                 assert!(pt.x.abs() < limit && pt.y.abs() < 194., "{model:?} {pt:?}");

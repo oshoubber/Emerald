@@ -15,6 +15,8 @@ mod inventory;
 mod library;
 mod lighting;
 mod panels;
+#[cfg(feature = "visual-fixtures")]
+mod preview_sheet;
 mod receipt;
 mod studio;
 use std::{
@@ -297,15 +299,19 @@ fn from_hex(s: &str) -> Option<[u8; 3]> {
     Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
 }
 fn device_icon(d: &Device) -> u32 {
-    match d.kind {
-        Kind::Keyboard => 0xe765,
-        Kind::Mouse => 0xe962,
-        Kind::Mat if d.name.contains("Extended") || d.pid == 0x0c02 => MAT_WIDE,
-        Kind::Mat => MAT_STANDARD,
-        Kind::Audio => 0xe720,
-        Kind::Dock if d.pid == 0x0f08 => STAND,
-        Kind::Dock => DOCK,
-        Kind::Other => 0xe88e,
+    use crate::graphics::products::Product::*;
+    match crate::graphics::products::Product::identify(d) {
+        Keyboard(_) | Keypad => 0xe765,
+        Mouse(_) => 0xe962,
+        Extended => MAT_WIDE,
+        Firefly | Pad => MAT_STANDARD,
+        Mic | DesktopMic { .. } => 0xe720,
+        Headset(_) | Earbuds => 0xe7f6,
+        Speakers | Soundbar => 0xe767,
+        Stand | RoundStand => STAND,
+        Cradle | Dock => DOCK,
+        Monitor | Laptop | LaptopStand => 0xe7f4,
+        Hub | Bungee | Module | Tower => 0xe88e,
     }
 }
 fn shortened(p: &Painter, text: &str, w: f32, font: FontId) -> String {
@@ -414,6 +420,24 @@ impl App {
                         0x0f08 => "Base Station Chroma".into(),
                         _ => d.name.clone(),
                     };
+                }
+                #[cfg(feature = "visual-fixtures")]
+                if let Some(sample) = std::env::args().find_map(|a| {
+                    if let Some(name) = a.strip_prefix("--sample-name=") {
+                        return Some(Device {
+                            pid: 0xffff,
+                            name: name.replace('_', " "),
+                            key: "sample".into(),
+                            connection: "USB".into(),
+                            ..Device::default()
+                        });
+                    }
+                    crate::hardware::preview_device(
+                        u16::from_str_radix(a.strip_prefix("--device=")?, 16).ok()?,
+                    )
+                }) && !devices.iter().any(|d| d.pid == sample.pid)
+                {
+                    devices[0] = sample;
                 }
                 let _ = events.send(Update::Devices(devices));
                 let _ = events.send(Update::Done);

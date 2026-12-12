@@ -51,7 +51,7 @@ fn camera(position: f32, scale: f32) -> Camera {
             0.19 * top + (FRAC_PI_2 - 0.26) * side + (PI - 0.19) * under,
         ],
         zoom: scale * (2.61 + 0.45 * side),
-        ..Camera::hero(Product::Basilisk)
+        ..Camera::hero(Product::BASILISK)
     }
 }
 
@@ -197,7 +197,7 @@ pub(super) fn show(
             p,
             Rect::from_center_size(center, vec2(454., 406.) * s),
             Preview {
-                model: Product::Basilisk,
+                model: Product::BASILISK,
                 still: false,
                 view: cam,
                 phase: 0.,

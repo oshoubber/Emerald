@@ -78,6 +78,17 @@ void main() {
         vec2 grip=wires.zw*vec2(24.,5.);
         float diamond=lines(vec2(grip.x+grip.y,grip.x-grip.y),0.30*density);
         ink=ink*0.47+ice*(0.05+0.28*border+0.18*mask*diamond);
+    } else if(mat==10) {
+        // A perforated side panel in the plane of the ear cup or case.
+        vec2 cell=p.yz*66.;
+        cell.x+=0.5*mod(floor(cell.y),2.);
+        float perforation=1.-smoothstep(0.19,0.38,length(fract(cell)-0.5));
+        float fade=1.-smoothstep(0.35,0.65,length(fwidth(p.yz)*66.));
+        ink=ink*0.62+ice*(0.045+0.33*bevel+0.37*perforation*fade);
+    } else if(mat==11) {
+        // A faint aurora reflected across the display.
+        float y=p.z-0.40-0.06*sin(p.x*8.+0.4*t)-0.025*sin(13.*p.x-0.25*t);
+        ink=ink*0.31+ice*(0.015+0.23*exp(-51.*y*y)+0.34*exp(-460.*y*y));
     }
     if(abs(surface.y-lighting.z)<0.1 && surface.y>0.5) {
         ink+=lighting.w*mint*(0.22+0.49*edge+0.12*primary);

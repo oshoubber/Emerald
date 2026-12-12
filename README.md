@@ -2,73 +2,82 @@
 
 **A lightweight, native Windows alternative to Razer Synapse, built in pure Rust.**
 
-Emerald brings device controls, RGB lighting and shortcuts into one app. The goal is to make settings easy to find and interactions feel fluid, while using as little CPU and RAM as possible. Emerald is an independent project, and device support is still growing.
+Adjust sensitivity, map buttons, layer lighting effects and switch your whole desk between profiles. Emerald runs as one portable executable and keeps your settings on your PC.
 
-**[Download Emerald v0.3.0 for Windows x64](https://github.com/oshoubber/Emerald/releases/tag/v0.3.0)** · [Check your device](docs/lighting-compatibility.md)
+[Download v0.3.0 for Windows x64](https://github.com/oshoubber/Emerald/releases/tag/v0.3.0) · [Check your device](docs/lighting-compatibility.md) · [Browse all 40 previews](docs/gallery/README.md)
 
-Run the portable `Emerald.exe`. To update, exit Emerald from the tray and replace the old executable. Profiles and scenes are stored separately. If Synapse is installed, exit its tray app first. The optional **Pause Razer services** switch affects all Windows users until you restore it in Preferences.
+![Emerald showing a Basilisk V3 Pro in Customize with the wheel click highlighted on the 3D button map](docs/devices.png)
 
-![Emerald’s Devices section showing Basilisk V3 Pro sensitivity, polling rate and power controls over the Aurora background](docs/devices.png)
+**New on `master`** · The expanded device previews and smoother 3D edges are available in the [latest Windows build](https://github.com/oshoubber/Emerald/actions/workflows/windows-release.yml?query=branch%3Amaster). Choose a successful run and download **Emerald-Windows-x64**. The v0.3.0 release predates these changes.
 
 ## 🧭 Inside the app
 
-### Devices
+| Section | What you can do |
+| --- | --- |
+| **Devices** | Adjust DPI, polling, tracking distance, power, key assignments and quick lighting effects where supported. Select a button on the Basilisk map or switch to the list. |
+| **Studio** | Start in **Focus** to select keys or zones. Stack effects, change their order, adjust opacity and blend modes, then **Apply scene**. Switch to **Desk view** to see multiple devices together. |
+| **Profiles** | Save a device’s settings to **Default** or create a named copy. Link profiles into a setup and Emerald restores the selected setup at launch. |
+| **Macros** | Combine keystrokes and delays, then assign a shortcut. With global shortcuts enabled, macros also work from the tray. |
 
-Choose a device in the left rail to see its connection, available readings and controls. The panel on the right changes with the device.
+![Studio in Desk view showing seven devices, a selected mouse wheel and the Ripple effect](docs/studio.png)
 
-- **Performance & power** — Adjust mouse sensitivity, polling rate, sleep time and the low-power threshold.
-- **Customize** — Reassign buttons or keys, configure scrolling, or set up keyboard features such as Gaming Mode and Snap Tap.
-- **Lighting** — Pick an effect, adjust brightness and tune Wave speed. Use **Apply to all** to share an effect across compatible devices. Ripple spreads outward from a press, Reactive lights the pressed key, and Starlight sparkles on its own.
+## 🖱️ Will my device work?
 
-### Studio
+[Look up your exact model and connection](docs/lighting-compatibility.md). A cable and a wireless receiver can expose different controls for the same device.
 
-Studio opens in **Focus** with an animated preview. Select keys or lighting zones and choose **+ Add layer**. Open **Layers** to edit the stack, or switch to **Desk view** to work across devices and drag layers into order. **Stop preview** freezes the canvas. **Apply scene** sends the result to your devices. Keep Emerald running for layered effects. Quick effects remain under Devices → Lighting.
+| Coverage across 283 catalog product IDs | What Emerald implements |
+| --- | --- |
+| **73 with lighting** | Effects and brightness on compatible connections. Some devices also have dedicated controls. |
+| **7 with experimental mouse controls** | DPI, polling rate and sleep settings on selected Viper and DeathAdder connections. |
+| **203 with previews only** | A device preview and connection information. These IDs have no editable hardware settings yet. |
 
-### Profiles
+The Seiren V3 Chroma has a dedicated microphone and lighting implementation outside this catalog. These counts describe the code, and physical testing covers the seven models below.
 
-Save changes to a device’s Default profile or create a named copy. Link one profile per device in a setup. Emerald restores the current setup at launch and picks up changes to linked profiles the next time it applies them.
+### Tested hardware
 
-### Macros
+| Device tested on the development PC | Available controls |
+| --- | --- |
+| Basilisk V3 Pro | DPI, polling, tracking distance, power, buttons, scroll wheel and lighting |
+| BlackWidow Elite | Key assignments, Gaming Mode, Snap Tap and per-key lighting |
+| Mouse Dock Pro | Dock lighting and wireless mouse detection |
+| Firefly V2 | Per-zone lighting |
+| Goliathus Extended Chroma | Single-zone lighting |
+| Base Station Chroma | Base lighting |
+| Seiren V3 Chroma | Gain, mute, filters, dial, tap controls and lighting |
 
-Build and edit sequences of keystrokes and delays. Assign a Windows shortcut and enable global shortcuts to run a sequence while Emerald is in the tray.
+For example, a **BlackWidow V4 Pro** can use basic lighting if Emerald finds its control interface. Its macro keys appear in the preview, but the Elite’s key editor is specific to the Elite. A **Kraken 7.1 Chroma** currently has a preview only.
 
 ## ✨ Design
 
-- **Dark liquid glass** — A near-black canvas and translucent panels keep the device and its controls in view. Slide from clear to matte for more contrast behind the text.
-- **Color with a purpose** — Emerald green (`#5CFFC8`) marks primary actions, mint and teal highlight controls, and red flags errors. The interface palette stays independent of your device lighting.
-- **Light and depth** — A native adaptation of [React Bits’ Soft Aurora](https://www.reactbits.dev/c/backgrounds/soft-aurora) blends green, teal and blue. A lamp below the device status and a fine line of sparkles below the icon frame the center. Aurora can be switched off independently.
-- **Motion and feedback** — Glass tabs, dropdowns and pill-shaped sliders ease into and out of hover and press states. Progress, confirmation and errors appear in the same spot. The app respects Windows’ reduced-motion preference.
+- **Device previews** — Drag to rotate a model or choose **2D** for a still view. Emerald builds the shape from its family, so details can vary from your hardware.
+- **Dark liquid glass** — Adjust the panels from clear to matte. Emerald green (`#5CFFC8`) marks primary actions, cyan highlights editable values and amber signals unconfirmed changes.
+- **Light and motion** — A native adaptation of [React Bits’ Soft Aurora](https://www.reactbits.dev/c/backgrounds/soft-aurora) moves behind the glass. Sliders, menus and tabs ease into and out of hover states. Emerald respects Windows’ reduced-motion setting.
+
+[![Eight audio previews rendered by Emerald, including four headsets, three microphones and earbuds](docs/gallery/audio.png)](docs/gallery/README.md)
+
+[View the full gallery of keyboards, mice, audio devices, mats, docks and accessories →](docs/gallery/README.md)
 
 ## ⚡ Performance
 
-Emerald draws the interface natively and runs lighting independently. Minimizing the window or closing it to the tray stops UI redraws while effects continue.
+Emerald keeps one device model on the GPU at a time. **2D** reuses a single rendered image. Minimizing to the taskbar or closing to the tray stops UI redraws while software lighting continues.
 
-| Short test on the development PC | Result |
+| Development PC measurements | Result |
 | --- | ---: |
-| Private RAM, six lighting streams | 54 MiB |
-| Total resident RAM, including shared memory | 89 MiB |
-| Average CPU in the tray, six streams | 0.11% |
-| Continuous UI redraws, five streams | 240 per second |
+| Tray CPU, six lighting streams | 0.11% |
+| Private resident RAM, six streams | 54 MiB |
+| Total resident RAM, six streams | 89 MiB |
+| Idle 3D mouse preview with anti-aliasing | 58 FPS · 1.13% GPU |
 
-The redraw rate measures app rendering. Actual display refresh and resource use vary by system and workload.
+The tray and preview figures come from separate short runs. Actual usage depends on hardware, effects and window state. [Measurement details](REFERENCE.md#memory)
 
-## 🖱️ Device support
+## 🚀 Getting started
 
-Emerald recognizes 283 product IDs from the [OpenRazer device list](https://github.com/openrazer/openrazer#device-support). Emerald uses native Rust lighting controls for compatible keyboards, mice and mats. The [lighting compatibility table](docs/lighting-compatibility.md) lists the evidence and test status for each model and connection. Other recognized devices can appear with their model name and icon while their controls are still in development.
-
-These are the models available for testing on the development PC. Features vary by model and connection.
-
-| Category | Model | Main controls |
-| --- | --- | --- |
-| Mouse | Basilisk V3 Pro | DPI, polling, power, buttons, scroll wheel, lighting |
-| Keyboard | BlackWidow Elite | Key assignments, Gaming Mode, Snap Tap, per-key lighting |
-| Dock | Mouse Dock Pro | Dock lighting and wireless mouse detection |
-| Mouse mats | Firefly V2 · Goliathus Extended Chroma | Per-zone effects on Firefly and single-zone effects on Goliathus |
-| Headset stand | Base Station Chroma | Base lighting |
-| Microphone | Seiren V3 Chroma | Gain, mute, filters, dial and tap controls, lighting |
+1. Exit Synapse from the tray to avoid conflicts, then run `Emerald.exe`. To update, exit Emerald from its tray menu and replace the executable. Your profiles and scenes are stored separately.
+2. Choose a device and try a quick effect under **Lighting**. Use **Apply to all** to share it with compatible devices. Keep Emerald open or in the tray for software effects.
+3. To launch automatically, enable **Start with Windows** in Preferences. The optional **Pause Razer services** setting affects all Windows users and persists across restarts. [How to restore services](REFERENCE.md#running-emerald)
 
 ## 🤝 Help expand support
 
-We want to support all modern Razer devices, but testing so far is limited to one PC. If you have another model or connection type, [open an issue](https://github.com/oshoubber/Emerald/issues) with the model, how it connects and which controls worked or failed. Please leave out serial numbers.
+Emerald is an independent project. We're working toward support for all modern Razer devices. If you test another model, [share what worked or failed](https://github.com/oshoubber/Emerald/issues) with the model name, connection type and USB product ID. Please leave out serial numbers.
 
-[Build on Windows, explore the source and read the detailed device notes](REFERENCE.md)
+[Build on Windows and explore the technical reference](REFERENCE.md)

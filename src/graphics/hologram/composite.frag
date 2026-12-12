@@ -4,11 +4,17 @@ uniform vec2 finish; // opacity, baked still
 out vec4 outputColor;
 void main() {
     vec2 uv=(gl_FragCoord.xy-bounds.xy)/bounds.zw;
-    vec4 src=texture(image,uv);
     if (finish.y > 0.) {
-        outputColor = src * finish.x;
+        outputColor = texture(image,uv) * finish.x;
         return;
     }
+    // Resolve the supersampled model over the output pixel. A rotated grid
+    // covers four distinct rows and columns on shallow curves and diagonals.
+    // Filter premultiplied color and coverage together, before adding the halo.
+    vec2 a=vec2(0.375,0.125)/bounds.zw;
+    vec2 b=vec2(-0.125,0.375)/bounds.zw;
+    vec4 src=(texture(image,uv+a)+texture(image,uv-a)
+             +texture(image,uv+b)+texture(image,uv-b))*0.25;
     // Alternate near and far taps around the same halo in one ring.
     vec3 bloom=vec3(0.);
     for(int i=0;i<8;i++){

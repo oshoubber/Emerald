@@ -130,7 +130,22 @@ The script refreshes credits, tests, builds and verifies the portable executable
 
 ### Device previews
 
-Choose **2D** or **3D** below a device preview. Emerald remembers one choice for all devices. In 2D, the preview shows a still of the model from above, or from the front for the microphone and stand. Mouse customization opens as a list. Switching back to 3D restores your previous map or list preference. Drag a model to rotate it and release to ease it back into place. Devices without a matching model always show the icon.
+Choose **2D** or **3D** below a device preview. Emerald remembers one choice for all devices. In 2D, the preview shows a still of the model from above, or from the front for upright devices. Mouse customization opens as a list. Switching back to 3D restores your previous map or list preference. Drag a model to rotate it and release to ease it back into place.
+
+Previews use a shared model for each family. For example, the BlackWidow V4 Pro has a macro column and dial, while smaller keyboards omit the number pad. Headset ear cups, microphone bodies and mouse shapes vary by family. Emerald uses the catalog identity and, for unfamiliar devices, the USB product name when available. Unidentified hardware gets a neutral module. A device icon remains available if the graphics driver cannot render a preview.
+
+These illustrations do not determine hardware support. Button assignments, Studio zones and settings still use the device's own capabilities. A connected headset may have a preview with no editable controls.
+
+The 3D view averages four samples from the high-resolution model texture per output pixel before adding the glow. This smooths curves and diagonal edges without another render target. The 2D view keeps its single texture lookup.
+
+To reproduce the [device gallery](docs/gallery/README.md) and README screenshots with simulated devices, run these commands from the repository root in PowerShell 7.
+
+```powershell
+cargo build --locked --release --features visual-fixtures
+.\qa\check-layouts.ps1 -Only GalleryKeys,GalleryMice,GalleryAudio,GalleryDesk,GalleryHardware,Buttons,Desk
+```
+
+The script saves compact and regular captures in `qa/results/layouts`. The documentation uses the regular captures.
 
 ### Memory
 

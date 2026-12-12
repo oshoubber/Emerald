@@ -518,9 +518,8 @@ impl App {
             let bounds = layout.symbol_bounds();
             let point = bounds.center();
             glow(p, point, 278. * s, 229. * s, C::from_black_alpha(187));
-            let product = Product::identify(d);
+            let model = Product::identify(d);
             if self.preview_available
-                && product.is_some()
                 && let Some(spatial) = mouse_customize::layer_buttons(
                     self,
                     u,
@@ -540,11 +539,8 @@ impl App {
                 }
                 u.ctx().request_repaint();
             }
-            if let (Some(model), Some(renderer)) = (product, &self.hologram) {
-                let wide = matches!(
-                    model,
-                    Product::Extended | Product::Keyboard | Product::Firefly
-                );
+            if let Some(renderer) = &self.hologram {
+                let wide = model.wide();
                 let floor = point + vec2(0., if wide { 155. } else { 172. } * s);
                 if self.prefs.flat_preview {
                     let (view, size) = Camera::still(model);
@@ -603,7 +599,7 @@ impl App {
                     u.ctx().request_repaint();
                 }
                 let orbit = (0.47 * time).sin() * if wide { 0.055 } else { 0.15 };
-                if matches!(model, Product::Mic | Product::Stand) {
+                if model.upright() {
                     camera.yaw += orbit;
                 } else {
                     camera.rotation[2] += orbit;
