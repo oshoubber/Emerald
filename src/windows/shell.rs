@@ -83,6 +83,10 @@ pub fn attach(cc: &eframe::CreationContext<'_>) -> Result<(), String> {
     Ok(())
 }
 
+pub fn window() -> HWND {
+    CAPTION.get().hwnd
+}
+
 /// Logical window pixels, independent of the UI zoom.
 pub fn corner_radius(ctx: &egui::Context) -> f32 {
     let hwnd = CAPTION.get().hwnd;
@@ -279,6 +283,12 @@ unsafe extern "system" fn window_proc(
     // Some Win32 calls below can reenter the subclass. No thread-local state is held borrowed.
     unsafe {
         match msg {
+            windows_sys::Win32::UI::WindowsAndMessaging::WM_INPUT => {
+                crate::macros::recorder::on_input(hwnd, lparam);
+            }
+            windows_sys::Win32::UI::WindowsAndMessaging::WM_KILLFOCUS => {
+                crate::macros::recorder::lost_focus();
+            }
             WM_NCHITTEST => {
                 if let Some(hit) = native_hit(hwnd, lparam, true) {
                     return hit as LRESULT;

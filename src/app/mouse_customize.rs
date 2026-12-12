@@ -301,7 +301,15 @@ impl App {
             MUTED,
         );
 
-        assignment(u, band(402., 48.), s, selection, &value.buttons, draft);
+        assignment(
+            u,
+            band(402., 48.),
+            s,
+            selection,
+            &value.buttons,
+            draft,
+            &self.prefs.macros,
+        );
         if action(
             u,
             band(484., 45.),
@@ -456,6 +464,7 @@ fn assignment(
     selection: Selection,
     buttons: &Buttons,
     draft: &mut Draft,
+    macros: &[MacroDefinition],
 ) {
     let p = u.painter().clone();
     let current = buttons.get(selection.slot, selection.shift);
@@ -484,7 +493,17 @@ fn assignment(
                 "Assignment unavailable".into()
             }
         },
-        Action::label,
+        |action| {
+            if let Action::Keyboard(m, k) = action
+                && let Some(entry) = macros
+                    .iter()
+                    .find(|entry| entry.mouse_shortcut() == Some((m, k)))
+            {
+                format!("{}  ·  {}", entry.name, entry.trigger)
+            } else {
+                action.label()
+            }
+        },
     );
     let text_size = (15. * s).max(12.);
     let short = shortened(&p, &text, r.width() - 52. * s, bold(text_size));
@@ -542,7 +561,7 @@ fn assignment(
         egui::popup::PopupCloseBehavior::CloseOnClickOutside,
         |u| {
             u.set_max_width(r.width() - 16.);
-            if let Some(action) = assignment_choice(u, &mut state, selection, current) {
+            if let Some(action) = assignment_choice(u, &mut state, selection, current, macros) {
                 if let Some(edit) = buttons.edit(selection.slot, selection.shift, action) {
                     draft.edit(Change::MouseButton(edit));
                     u.memory_mut(|mem| mem.close_popup());
@@ -569,6 +588,7 @@ fn assignment_choice(
     menu: &mut Menu,
     selection: Selection,
     current: Option<Action>,
+    macros: &[MacroDefinition],
 ) -> Option<Action> {
     match &mut menu.editor {
         Editor::Actions => {
@@ -585,6 +605,22 @@ fn assignment_choice(
                     menu.editor = Editor::Keyboard { modifiers, usage };
                     menu.filter.clear();
                     menu.failed = false;
+                }
+                for entry in macros {
+                    let Some((mods, usage)) = entry.mouse_shortcut() else {
+                        continue;
+                    };
+                    let action = Action::Keyboard(mods, usage);
+                    let name = format!("Macro  ·  {}  ·  {}", entry.name, entry.trigger);
+                    if name.to_lowercase().contains(&filter)
+                        && u.selectable_label(current == Some(action), name)
+                            .on_hover_text(
+                                "Sends the saved shortcut. Turn on Shortcuts in Macros to play it.",
+                            )
+                            .clicked()
+                    {
+                        chosen = Some(action);
+                    }
                 }
                 for action in bindings::actions(selection.slot, selection.shift) {
                     let (name, selected) = match action {

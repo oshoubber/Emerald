@@ -21,20 +21,48 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_QUIT,
 };
 
+mod events;
+pub mod recorder;
+#[cfg(feature = "visual-fixtures")]
+pub use events::Binding;
+pub use events::{Button, Motion, Point, Step};
+pub use recorder::Shortcuts;
+
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(2);
 const FOCUS_CHECK_INTERVAL: Duration = Duration::from_millis(20);
 const MAX_HOTKEY_ID: usize = 0xBFFF;
 const STOPPED: &str = "Shortcuts were disabled.";
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
 pub struct MacroDefinition {
     pub name: String,
     pub trigger: String,
+    // Legacy comma-delimited macros are decoded when opened or played.
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub sequence: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<Step>,
+    pub repeat: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub binding: Option<events::Binding>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-struct Chord {
+impl Default for MacroDefinition {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            trigger: String::new(),
+            sequence: String::new(),
+            events: vec![],
+            repeat: 1,
+            binding: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+pub struct Chord {
     modifiers: HOT_KEY_MODIFIERS,
     key: VIRTUAL_KEY,
 }
@@ -63,17 +91,12 @@ impl Chord {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Step {
-    Chord(Chord),
-    Delay(Duration),
-}
-
 struct ValidatedMacro {
     name: String,
     trigger_text: String,
     trigger: Option<Chord>,
     sequence: Vec<Step>,
+    repeat: u8,
 }
 
 pub fn validate_definitions(definitions: &[MacroDefinition]) -> Result<(), String> {
@@ -89,6 +112,7 @@ fn parse_definitions(definitions: &[MacroDefinition]) -> Result<Vec<ValidatedMac
 
     let mut macros = Vec::with_capacity(definitions.len());
     let mut trigger_names = HashMap::new();
+    let mut bindings = HashMap::new();
     for (index, definition) in definitions.iter().enumerate() {
         let name = definition.name.trim();
         if name.is_empty() {
@@ -110,38 +134,32 @@ fn parse_definitions(definitions: &[MacroDefinition]) -> Result<Vec<ValidatedMac
                 "“{name}” and “{previous_name}” have the same trigger."
             ));
         }
-        let sequence = definition
-            .sequence
-            .split(',')
-            .enumerate()
-            .map(|(index, step)| {
-                parse_step(step).map_err(|error| format!("Step {} in “{name}”. {error}", index + 1))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        if !sequence.iter().any(|step| matches!(step, Step::Chord(_))) {
-            return Err(format!("Add a key to the sequence for “{name}”."));
+        if !(1..=100).contains(&definition.repeat) {
+            return Err("Repeat must be between 1 and 100.".into());
         }
+        if let Some(binding) = &definition.binding {
+            if !binding.valid() {
+                return Err("Choose a valid device button.".into());
+            }
+            if let Some(other) = bindings.insert(binding, name) {
+                return Err(format!(
+                    "“{name}” and “{other}” use the same device button."
+                ));
+            }
+        }
+        let sequence = definition.steps()?;
         macros.push(ValidatedMacro {
             name: name.to_owned(),
             trigger_text: definition.trigger.trim().to_owned(),
             trigger,
             sequence,
+            repeat: definition.repeat,
         });
     }
 
     // An emitted chord can activate Windows hotkeys the same way a physical chord can.
     for entry in &macros {
-        for (index, step) in entry.sequence.iter().enumerate() {
-            if let Step::Chord(chord) = step
-                && let Some(trigger_name) = trigger_names.get(chord)
-            {
-                return Err(format!(
-                    "Step {} in “{}” matches the trigger for “{trigger_name}”.",
-                    index + 1,
-                    entry.name
-                ));
-            }
-        }
+        events::validate(&entry.name, &entry.sequence, &trigger_names)?;
     }
     Ok(macros)
 }
@@ -233,6 +251,13 @@ fn parse_key(key: &str) -> Option<VIRTUAL_KEY> {
         && digit.is_ascii_digit()
     {
         return Some(VK_NUMPAD0 + u16::from(digit - b'0'));
+    }
+    if let Some(v) = key
+        .strip_prefix("vk")
+        .and_then(|v| v.parse::<u16>().ok())
+        .filter(|v| events::key_valid(*v))
+    {
+        return Some(v);
     }
     Some(match key {
         "backspace" => VK_BACK,
@@ -549,34 +574,14 @@ impl<'a> PlayTarget<'a> {
             self.wait_slice(FOCUS_CHECK_INTERVAL)?;
         }
 
-        let mut last_chord: Option<Instant> = None;
-        for step in &entry.sequence {
-            match *step {
-                Step::Delay(delay) => self.delay(delay)?,
-                Step::Chord(chord) => {
-                    if let Some(sent_at) = last_chord {
-                        // Give Windows a chance to deliver the previous chord and route any
-                        // resulting foreground change before deciding where to send this chord.
-                        self.delay(FOCUS_CHECK_INTERVAL.saturating_sub(sent_at.elapsed()))?;
-                    } else {
-                        self.check()?;
-                    }
-                    if modifier_is_down() || key_is_down(chord.key) {
-                        return Err(
-                            "Playback stopped because a modifier or output key was held."
-                                .to_owned(),
-                        );
-                    }
-                    send_chord(chord)?;
-                    last_chord = Some(Instant::now());
-                }
-            }
-        }
-        Ok(())
+        self.play_events(entry)
     }
 
     fn check(&self) -> Result<(), String> {
         discard_messages(self.stop_event);
+        if key_is_down(VK_F12) {
+            return Err("Playback stopped with F12.".into());
+        }
         if stop_requested(self.stop_event) || self.cancelled.is_some_and(|flag| flag.load(Relaxed))
         {
             return Err(STOPPED.to_owned());
@@ -678,7 +683,8 @@ fn keyboard_input(key: VIRTUAL_KEY, release: bool) -> INPUT {
     let mut flags = if release { KEYEVENTF_KEYUP } else { 0 };
     if matches!(
         key,
-        VK_DELETE
+        events::NUM_ENTER
+            | VK_DELETE
             | VK_DIVIDE
             | VK_DOWN
             | VK_END
@@ -686,6 +692,12 @@ fn keyboard_input(key: VIRTUAL_KEY, release: bool) -> INPUT {
             | VK_INSERT
             | VK_LEFT
             | VK_LWIN
+            | VK_RWIN
+            | VK_RCONTROL
+            | VK_RMENU
+            | VK_APPS
+            | VK_NUMLOCK
+            | VK_SNAPSHOT
             | VK_NEXT
             | VK_PRIOR
             | VK_RIGHT
@@ -697,7 +709,11 @@ fn keyboard_input(key: VIRTUAL_KEY, release: bool) -> INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
-                wVk: key,
+                wVk: if key == events::NUM_ENTER {
+                    VK_RETURN
+                } else {
+                    key
+                },
                 dwFlags: flags,
                 ..Default::default()
             },
@@ -729,6 +745,7 @@ mod tests {
             name: name.to_owned(),
             trigger: trigger.to_owned(),
             sequence: sequence.to_owned(),
+            ..Default::default()
         }
     }
 

@@ -327,6 +327,10 @@ pub(crate) fn preview_device(pid: u16) -> Option<Device> {
     })
 }
 
+pub(crate) fn product_name(pid: u16) -> Option<&'static str> {
+    catalog::lookup(pid).map(|model| model.name)
+}
+
 pub fn discover() -> Result<Vec<Device>, String> {
     let mut found = Vec::new();
     let mut routes = BTreeMap::new();

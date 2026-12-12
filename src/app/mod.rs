@@ -233,7 +233,8 @@ pub struct App {
     power_edit: LightingPower,
     glass_preview: Option<u16>,
     audio_poll_after: f64,
-    runtime: Option<MacroRuntime>,
+    runtime: Option<macros::Shortcuts>,
+    resume_shortcuts: bool,
     keyboard_runtime: crate::keyboard::Runtime,
     assigned_macro: Option<MacroRuntime>,
     keyboard_apply_stopped: bool,
@@ -253,7 +254,7 @@ pub struct App {
     openness: f32,
     focus_back: Option<Id>,
     modal_error: String,
-    editing: MacroDefinition,
+    editor: library::MacroEditor,
     entry: String,
     other: String,
     custom: [u8; 3],
@@ -371,8 +372,14 @@ impl App {
         let product_capture = cfg!(feature = "visual-fixtures")
             && std::env::var_os("EMERALD_SNAPSHOT").is_some()
             && std::env::args().any(|a| a == "--product-fixture");
-        let isolated_capture =
-            profile_capture.is_some() || studio_capture || settings_capture || product_capture;
+        let macro_fixture = cfg!(feature = "visual-fixtures")
+            && std::env::var_os("EMERALD_SNAPSHOT").is_some()
+            && std::env::args().any(|a| a == "--macro-fixture");
+        let isolated_capture = profile_capture.is_some()
+            || studio_capture
+            || settings_capture
+            || product_capture
+            || macro_fixture;
         let data = if isolated_capture {
             Ok(Prefs::default())
         } else {
@@ -489,6 +496,7 @@ impl App {
             glass_preview: None,
             audio_poll_after: 0.,
             runtime: None,
+            resume_shortcuts: false,
             read_only,
             busy: !(studio_capture || settings_capture),
             writing: false,
@@ -507,7 +515,7 @@ impl App {
             openness: 0.,
             focus_back: None,
             modal_error: String::new(),
-            editing: Default::default(),
+            editor: Default::default(),
             entry: String::new(),
             other: String::new(),
             custom: INKS[0],
@@ -518,6 +526,10 @@ impl App {
             phase: 0.,
             intro: 0.,
         };
+        #[cfg(feature = "visual-fixtures")]
+        if macro_fixture {
+            app.macro_fixture(ctx);
+        }
         if studio_capture {
             app.studio_snapshot(ctx);
         } else if let Some(view) = profile_capture {
@@ -607,6 +619,11 @@ impl App {
         if matches!(m, Overlay::Info(_)) {
             self.info_opened_at = ctx.input(|i| i.time);
         }
+        if matches!(m, Overlay::Macro(_) | Overlay::DeleteMacro(_)) && self.runtime.take().is_some()
+        {
+            // Release the global hotkeys and return Raw Input to the recorder.
+            self.resume_shortcuts = true;
+        }
         self.overlay = Some(m);
         self.closing = false;
         self.modal_error.clear();
@@ -628,9 +645,11 @@ impl App {
 
     fn update_keyboard(&mut self, ctx: &Context) {
         let enabled = self.prefs.keyboard.enabled;
+        // Listen to the original physical input during capture. Pausing the
+        // existing worker also releases any remapped keys it was holding.
         self.keyboard_runtime.update(
             &mut self.prefs.keyboard,
-            self.devices.iter().any(Device::blackwidow),
+            !self.editor.recording() && self.devices.iter().any(Device::blackwidow),
         );
         if enabled && !self.prefs.keyboard.enabled {
             self.keyboard_apply_stopped = true;
@@ -1077,8 +1096,8 @@ impl App {
         if self.overlay.is_none() && self.lighting.results_waiting() {
             self.open(Overlay::LightingBatch, ctx);
         }
-        if let Some(runtime) = &self.runtime {
-            if let Some(e) = runtime.poll_error() {
+        if let Some(runtime) = &mut self.runtime {
+            if let Some(e) = runtime.poll(&self.prefs.macros) {
                 self.alert = Some(("Macro playback".into(), e));
             }
             if !runtime.is_running() {

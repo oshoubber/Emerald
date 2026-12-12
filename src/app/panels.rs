@@ -47,7 +47,10 @@ impl App {
         } else {
             68.
         };
-        let height: f32 = if let Some(height) = profile_body {
+        let editor = matches!(m, Overlay::Macro(_));
+        let height: f32 = if editor {
+            676.
+        } else if let Some(height) = profile_body {
             76. + height + footer
         } else if let Overlay::Info(d) = &m {
             if d.dpi_max.is_some() || d.seiren() {
@@ -68,7 +71,14 @@ impl App {
         } else {
             442.
         };
-        let mut size = vec2(520., height.min(ctx.screen_rect().height() - 24.));
+        let mut size = vec2(
+            if editor {
+                846_f32.min(ctx.screen_rect().width() - 24.)
+            } else {
+                520.
+            },
+            height.min(ctx.screen_rect().height() - 24.),
+        );
         let id = Id::new(std::mem::discriminant(&m));
         let frame = ctx.screen_rect();
         let mut pos = frame.center() - size * 0.5;
@@ -112,6 +122,9 @@ impl App {
             p.rect_filled(r.shrink(1.), rad - 1., C::from_black_alpha(135));
             if let Overlay::Receipt(details) = &m {
                 self.closing |= details.show(u, r);
+                return;
+            }
+            if editor && self.editor.show_capture(u, r) {
                 return;
             }
             let heading = match &m {
@@ -164,7 +177,7 @@ impl App {
             let body = at(
                 r.left() + 28.,
                 r.top() + 76.,
-                464.,
+                r.width() - 56.,
                 r.height() - 76. - footer,
             );
             match &m {

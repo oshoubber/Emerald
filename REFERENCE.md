@@ -58,6 +58,24 @@ Emerald preserves the stream or temporarily changes the device's lighting. Some 
 
 When Windows ends the session for shutdown or restart, Emerald attempts to switch off the Mouse Dock Pro's own light without changing the saved profile. This requires Emerald to be running and the dock to respond before Windows stops USB communication. The dock may relight if its firmware resets while USB power remains available.
 
+## Recording a macro
+
+1. Open **Macros → New macro** and name the recording.
+2. Choose how to record movement and delays. **Record** starts a two-second countdown. Keep Emerald in focus while you perform the sequence. Switching windows ends recording.
+3. Press **F12** or **Esc** to stop. For mouse paths, stopping with the keyboard avoids recording a trip to the Stop button.
+4. Select an event to insert an input or delay after it. Use the arrows to move events, edit delays in milliseconds and set **Repeat** from 1 to 100. **Record** appends another take. Older macros open as editable events.
+5. Choose an assignment and **Save macro**. Enable **Shortcuts** on the Macros page for this session. Hold **F12** to cancel playback. Changing the foreground window also stops it.
+
+![Macro editor with an example mouse drag, delays and two assignments](docs/macros.png)
+
+**Clicks only** captures presses, releases and wheel scrolling without moving the pointer. **Relative** replays pixel distances from the current pointer. **Raw input** records relative mouse counts, which Windows may scale during playback. **Screen** uses desktop positions. **Window** uses positions relative to the target window’s content area. Fixed delays apply between events and preserve the motion within each path. **No delays** also removes timing within paths.
+
+**Set device key or button** learns a key, a standard mouse button or a wheel direction from the device you press. It keeps the original action and triggers the macro on release or scroll outside Emerald. Windows must expose the input and identify the device. For example, a Tartarus key can be distinguished from the same letter on a keyboard with a different product ID. Identical models sharing a vendor and product ID use the same assignment.
+
+**Set keyboard shortcut** works across keyboards. To replace a button action on the Basilisk V3 Pro, choose a macro with a compatible keyboard shortcut in **Customize** and apply the change. The mouse sends that shortcut even when Emerald is closed. If you change the shortcut, update the button too. The BlackWidow Elite can also run a macro by name from **Customize** without a global shortcut.
+
+Recordings stay in the editor until saved. Each take stops after five minutes or when it reaches the event or path limit. A macro can hold up to 4,096 events and 30,000 mouse samples. Device assignments store the vendor ID, product ID and input, without a serial number.
+
 ## Saving a profile
 
 Open **Profiles** to see one row per device. A mint name means the profile matches the device’s current settings. If several match, Emerald prefers the profile linked to your current setup, then **Default**. If Emerald cannot confirm a match, the row shows how many profiles are saved. Pending changes appear in amber.

@@ -83,6 +83,13 @@ impl eframe::App for App {
     }
 
     fn raw_input_hook(&mut self, _ctx: &Context, input: &mut egui::RawInput) {
+        // Recorded clicks and keystrokes belong to the timeline, not the editor.
+        if self.editor.recording() {
+            input
+                .events
+                .retain(|e| matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerGone));
+            input.modifiers = Default::default();
+        }
         // egui uses the hardware limit as its text atlas row width. Compact
         // rows pack mixed text sizes better. Custom GL surfaces are independent.
         if let Some(side) = input.max_texture_side.as_mut() {
@@ -93,6 +100,7 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         let now = ctx.input(|i| i.time);
         self.events(ctx, now);
+        self.poll_macro_capture(ctx);
         if ctx.input(|i| i.viewport().close_requested()) {
             if tray::cancel_close(self.writing) {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
@@ -283,6 +291,7 @@ impl eframe::App for App {
         }
     }
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        self.editor = Default::default();
         self.keyboard_runtime = Default::default();
         self.stop_wave_streams();
         self.runtime = None;

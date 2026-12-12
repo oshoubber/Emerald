@@ -4,11 +4,11 @@
 
 Adjust sensitivity, map buttons, layer lighting effects and switch your whole desk between profiles. Emerald runs as one portable executable and keeps your settings on your PC.
 
-[Download v0.3.0 for Windows x64](https://github.com/oshoubber/Emerald/releases/tag/v0.3.0) · [Check your device](docs/lighting-compatibility.md) · [Browse all 40 previews](docs/gallery/README.md)
+[Download v0.3.1 for Windows x64](https://github.com/oshoubber/Emerald/releases/tag/v0.3.1) · [Check your device](docs/lighting-compatibility.md) · [Browse all 40 previews](docs/gallery/README.md)
 
 ![Emerald showing a Basilisk V3 Pro in Customize with the wheel click highlighted on the 3D button map](docs/devices.png)
 
-**New on `master`** · The expanded device previews and smoother 3D edges are available in the [latest Windows build](https://github.com/oshoubber/Emerald/actions/workflows/windows-release.yml?query=branch%3Amaster). Choose a successful run and download **Emerald-Windows-x64**. The v0.3.0 release predates these changes.
+**New in v0.3.1** · [Record and edit macros](REFERENCE.md#recording-a-macro), browse expanded device previews and manage profiles in a simpler layout.
 
 ## 🧭 Inside the app
 
@@ -17,7 +17,7 @@ Adjust sensitivity, map buttons, layer lighting effects and switch your whole de
 | **Devices** | Adjust DPI, polling, tracking distance, power, key assignments and quick lighting effects where supported. Select a button on the Basilisk map or switch to the list. |
 | **Studio** | Start in **Focus** to select keys or zones. Stack effects, change their order, adjust opacity and blend modes, then **Apply scene**. Switch to **Desk view** to see multiple devices together. |
 | [**Profiles**](REFERENCE.md#saving-a-profile) | See each device’s current profile at a glance. Expand a row to switch or save profiles. Link them into a setup that Emerald restores at launch. |
-| **Macros** | Combine keystrokes and delays, then assign a shortcut. With global shortcuts enabled, macros also work from the tray. |
+| [**Macros**](REFERENCE.md#recording-a-macro) | Record keys, clicks, scrolling and mouse paths. Edit the timing, set repeats and assign a shortcut or a key on a specific device model. |
 
 ![Studio in Desk view showing seven devices, a selected mouse wheel and the Ripple effect](docs/studio.png)
 

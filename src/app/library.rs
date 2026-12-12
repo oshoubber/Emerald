@@ -1,10 +1,12 @@
 use super::*;
+#[path = "macro_editor.rs"]
+mod macro_editor;
 #[path = "profiles.rs"]
 mod profiles;
+pub(super) use macro_editor::MacroEditor;
 
 const PROFILE_COLOR: C = ICE;
 const MACRO_COLOR: C = SKY;
-const EXAMPLE_SEQUENCE: &str = "Ctrl+C, 150ms, Ctrl+V";
 
 #[derive(Clone, Copy)]
 enum RowAction {
@@ -220,7 +222,7 @@ impl App {
         } else {
             (
                 "Macros",
-                "Play keys and delays with a keyboard assignment or shortcut.",
+                "Record keys and mouse actions, then assign a shortcut or device button.",
                 MACRO_COLOR,
                 0xe756,
             )
@@ -272,9 +274,9 @@ impl App {
         for r in [list, side] {
             p.rect_filled(r.shrink(1.), 23, C::from_black_alpha(122));
         }
-        let editable = self.runtime.is_none() && self.assigned_macro.is_none() && !self.read_only;
+        let editable = self.assigned_macro.is_none() && !self.read_only;
         if action(u, primary, "New macro", true, editable) {
-            self.editing = MacroDefinition::default();
+            self.editor = MacroEditor::default();
             self.open_library_input(Overlay::Macro(None), u.ctx());
         }
         self.macros_list(u, list, editable);
@@ -298,7 +300,7 @@ impl App {
                 0xe756,
                 MACRO_COLOR,
                 "No saved macros",
-                "Save a sequence of keys and delays.",
+                "Choose New macro to record your first sequence.",
             );
             return;
         }
@@ -314,9 +316,13 @@ impl App {
                         LibraryRow {
                             accent: MACRO_COLOR,
                             name: &entry.name,
-                            details: &entry.sequence,
+                            details: &entry.summary(),
                             trigger: Some(if entry.trigger.trim().is_empty() {
-                                "Assign to key"
+                                if entry.binding.is_some() {
+                                    "Device"
+                                } else {
+                                    "No shortcut"
+                                }
                             } else {
                                 &entry.trigger
                             }),
@@ -338,7 +344,13 @@ impl App {
         });
         match selected {
             Some(RowAction::Open(index)) => {
-                self.editing = self.prefs.macros[index].clone();
+                match MacroEditor::open(&self.prefs.macros[index]) {
+                    Ok(editor) => self.editor = editor,
+                    Err(e) => {
+                        self.open(Overlay::Messages("Macro unavailable".into(), e), u.ctx());
+                        return;
+                    }
+                }
                 self.open_library_input(Overlay::Macro(Some(index)), u.ctx());
             }
             Some(RowAction::Delete(index)) => self.open(Overlay::DeleteMacro(index), u.ctx()),
@@ -351,30 +363,27 @@ impl App {
         let running = self.runtime.is_some();
         let x = r.left() + 18.;
         let y = r.top() + 29.;
-        title(&p, x, y, "Global shortcuts", 17., WHITE);
+        title(&p, x, y, "Shortcuts", 17., WHITE);
         let has_shortcuts = self
             .prefs
             .macros
             .iter()
-            .any(|m| !m.trigger.trim().is_empty());
+            .any(|m| !m.trigger.trim().is_empty() || m.binding.is_some());
         if has_shortcuts
             && toggle(
                 u,
                 at(r.right() - 63., y - 17., 47., 34.),
-                "Enable global shortcuts",
+                "Enable shortcuts and device buttons",
                 running,
             )
+            && self.runtime.take().is_none()
         {
-            if let Some(mut runtime) = self.runtime.take() {
-                runtime.stop();
-            } else {
-                match MacroRuntime::start(&self.prefs.macros) {
-                    Ok(runtime) => self.runtime = Some(runtime),
-                    Err(error) => self.open(
-                        Overlay::Messages("Could not enable shortcuts".into(), error),
-                        u.ctx(),
-                    ),
-                }
+            match macros::Shortcuts::start(&self.prefs.macros, u.ctx()) {
+                Ok(runtime) => self.runtime = Some(runtime),
+                Err(error) => self.open(
+                    Overlay::Messages("Could not enable shortcuts".into(), error),
+                    u.ctx(),
+                ),
             }
         }
 
@@ -387,13 +396,13 @@ impl App {
         p.circle_filled(pos2(x + 4., y + 30.), 3.4, color);
         label(&p, x + 15., y + 30., state, 13., color);
         let guidance = if running {
-            "Disable shortcuts to edit your macros."
+            "Your shortcuts are active outside Emerald. They pause while you edit a macro."
         } else if self.prefs.macros.is_empty() {
             "Add a macro to enable shortcuts."
         } else if !has_shortcuts {
-            "Assign a macro in BlackWidow Customize, or edit one to add a global shortcut."
+            "Edit a macro to assign a shortcut or device button. BlackWidow key assignments also work independently."
         } else {
-            "Assigned keys work independently. Enable global shortcuts to use the saved triggers."
+            "Turn on saved triggers for this session. Learned buttons keep their normal action."
         };
         let height = paragraph(&p, x, y + 47., r.width() - 36., guidance, MUTED);
         let divider = y + 63. + height;
@@ -403,7 +412,7 @@ impl App {
             x,
             divider + 13.,
             r.width() - 36.,
-            "Shortcuts start disabled each time you open Emerald.",
+            "Hold F12 to stop playback. Shortcuts turn off when you quit Emerald.",
             MUTED,
         );
     }
@@ -414,7 +423,12 @@ impl App {
             Overlay::Setup(index) => self.setup_modal(u, rect, *index),
             Overlay::Apply(profile) => self.apply_profile_modal(u, rect, profile),
             Overlay::DeleteProfile(index) => self.delete_profile_modal(u, rect, *index),
-            Overlay::Macro(index) => self.edit_macro_modal(u, rect, *index),
+            Overlay::Macro(index) => {
+                self.edit_macro_modal(u, rect, *index);
+                if self.editor.recording() {
+                    self.update_keyboard(u.ctx());
+                }
+            }
             Overlay::DeleteMacro(index) => self.delete_macro_modal(u, rect, *index),
             _ => {}
         }
@@ -648,103 +662,6 @@ impl App {
         }
     }
 
-    fn edit_macro_modal(&mut self, u: &mut Ui, r: Rect, index: Option<usize>) {
-        let p = u.painter().clone();
-        let x = r.left();
-        let top = r.top();
-        title(&p, x, top + 8., "Macro name", 14., WHITE);
-        let name_input = field(
-            u,
-            at(x, top + 20., r.width(), 38.),
-            "macro name",
-            &mut self.editing.name,
-            "Copy then paste",
-            80,
-        );
-        focus_new_field(&name_input);
-        title(&p, x, top + 70., "Global shortcut (optional)", 14., WHITE);
-        let trigger = field(
-            u,
-            at(x, top + 82., r.width(), 38.),
-            "macro trigger",
-            &mut self.editing.trigger,
-            "Leave blank to use a keyboard assignment",
-            80,
-        );
-        title(&p, x, top + 133., "Key sequence", 14., WHITE);
-        let sequence = sequence_field(
-            u,
-            at(x, top + 145., r.width(), 60.),
-            &mut self.editing.sequence,
-        );
-        if name_input.changed() || trigger.changed() || sequence.changed() {
-            self.modal_error.clear();
-        }
-        label(
-            &p,
-            x,
-            top + 221.,
-            "Separate steps with commas. Delays can use ms or s.",
-            13.,
-            MUTED,
-        );
-
-        let editable = self.runtime.is_none() && self.assigned_macro.is_none() && !self.read_only;
-        let y = r.bottom() - 43.;
-        let blank = index.is_none()
-            && self.editing.name.is_empty()
-            && self.editing.trigger.is_empty()
-            && self.editing.sequence.is_empty();
-        if blank && action(u, at(x, y, 120., 42.), "Use example", false, editable) {
-            self.editing = MacroDefinition {
-                name: "Copy then paste".into(),
-                trigger: "Ctrl+Alt+F1".into(),
-                sequence: EXAMPLE_SEQUENCE.into(),
-            };
-            self.modal_error.clear();
-        }
-        if action(u, at(r.right() - 218., y, 94., 42.), "Cancel", false, true) {
-            self.closing = true;
-        }
-        if action(
-            u,
-            at(r.right() - 112., y, 112., 42.),
-            "Save macro",
-            true,
-            editable,
-        ) {
-            let mut prefs = self.prefs.clone();
-            let entry = MacroDefinition {
-                name: self.editing.name.trim().to_owned(),
-                trigger: self.editing.trigger.trim().to_owned(),
-                sequence: self.editing.sequence.trim().to_owned(),
-            };
-            if prefs
-                .macros
-                .iter()
-                .enumerate()
-                .any(|(i, m)| Some(i) != index && m.name == entry.name)
-            {
-                self.modal_error = "Choose a unique macro name.".into();
-                return;
-            }
-            if let Some(index) = index {
-                let Some(existing) = prefs.macros.get_mut(index) else {
-                    self.modal_error = "This macro is no longer available.".into();
-                    return;
-                };
-                *existing = entry;
-            } else {
-                prefs.macros.push(entry);
-            }
-            if let Err(error) = macros::validate_definitions(&prefs.macros) {
-                self.modal_error = error;
-            } else if self.save(prefs) {
-                self.closing = true;
-            }
-        }
-    }
-
     fn delete_macro_modal(&mut self, u: &mut Ui, r: Rect, index: usize) {
         let Some(entry) = self.prefs.macros.get(index) else {
             self.closing = true;
@@ -758,7 +675,7 @@ impl App {
             u,
             r,
             &entry.name,
-            "This removes the saved trigger and its key sequence.",
+            "This removes the recording and its shortcuts.",
             editable,
         ) {
             let mut prefs = self.prefs.clone();
@@ -1028,30 +945,6 @@ fn focus_new_field(input: &Response) {
     if first == Some(true) {
         input.request_focus();
     }
-}
-
-fn sequence_field(u: &mut Ui, r: Rect, sequence: &mut String) -> Response {
-    let id = u.id().with("macro sequence");
-    let hover = anim(
-        u,
-        id.with("h"),
-        u.rect_contains_pointer(r) || u.memory(|m| m.has_focus(id)),
-    );
-    glass(u.painter(), r, 11., 0., hover, c(0x0e161d));
-    let input = r.shrink2(vec2(10., 6.));
-    scroll(u, input, "sequence editor", |u| {
-        u.add(
-            TextEdit::multiline(sequence)
-                .id(id)
-                .font(FontId::proportional(15.))
-                .frame(false)
-                .margin(Margin::ZERO)
-                .desired_width(u.available_width())
-                .desired_rows(2)
-                .char_limit(4096)
-                .hint_text(EXAMPLE_SEQUENCE),
-        )
-    })
 }
 
 fn cancel_delete(u: &Ui, r: Rect) -> bool {
