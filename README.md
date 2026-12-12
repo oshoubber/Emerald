@@ -16,7 +16,7 @@ Adjust sensitivity, map buttons, layer lighting effects and switch your whole de
 | --- | --- |
 | **Devices** | Adjust DPI, polling, tracking distance, power, key assignments and quick lighting effects where supported. Select a button on the Basilisk map or switch to the list. |
 | **Studio** | Start in **Focus** to select keys or zones. Stack effects, change their order, adjust opacity and blend modes, then **Apply scene**. Switch to **Desk view** to see multiple devices together. |
-| **Profiles** | Save a device’s settings to **Default** or create a named copy. Link profiles into a setup and Emerald restores the selected setup at launch. |
+| [**Profiles**](REFERENCE.md#saving-a-profile) | See each device’s current profile at a glance. Expand a row to switch or save profiles. Link them into a setup that Emerald restores at launch. |
 | **Macros** | Combine keystrokes and delays, then assign a shortcut. With global shortcuts enabled, macros also work from the tray. |
 
 ![Studio in Desk view showing seven devices, a selected mouse wheel and the Ripple effect](docs/studio.png)
@@ -66,7 +66,7 @@ Emerald keeps one device model on the GPU at a time. **2D** reuses a single rend
 | Tray CPU, six lighting streams | 0.11% |
 | Private resident RAM, six streams | 54 MiB |
 | Total resident RAM, six streams | 89 MiB |
-| Idle 3D mouse preview with anti-aliasing | 58 FPS · 1.13% GPU |
+| Idle 3D mouse preview with 4× MSAA | 58 FPS · 1.2–1.3% GPU |
 
 The tray and preview figures come from separate short runs. Actual usage depends on hardware, effects and window state. [Measurement details](REFERENCE.md#memory)
 

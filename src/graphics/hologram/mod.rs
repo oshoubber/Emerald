@@ -250,6 +250,36 @@ fn cached_motion_never_delays_rotation_or_assignments() {
     assert!(!scene.can_reuse(next));
 }
 
+// Sample coverage while rasterizing triangles. Sampling the final texture
+// alone cannot recover coverage lost along long, nearly horizontal edges.
+struct Coverage {
+    draw: glow::Framebuffer,
+    color: glow::Renderbuffer,
+}
+
+impl Coverage {
+    unsafe fn new(gl: &glow::Context) -> Option<Self> {
+        unsafe {
+            if gl.get_parameter_i32(glow::MAX_SAMPLES) < 4 {
+                return None;
+            }
+            let draw = gl.create_framebuffer().ok()?;
+            let Ok(color) = gl.create_renderbuffer() else {
+                gl.delete_framebuffer(draw);
+                return None;
+            };
+            Some(Self { draw, color })
+        }
+    }
+
+    unsafe fn destroy(self, gl: &glow::Context) {
+        unsafe {
+            gl.delete_framebuffer(self.draw);
+            gl.delete_renderbuffer(self.color);
+        }
+    }
+}
+
 struct Pipeline {
     surface: glow::Program,
     composite: glow::Program,
@@ -259,6 +289,7 @@ struct Pipeline {
     fbo: glow::Framebuffer,
     color: glow::Texture,
     depth: glow::Renderbuffer,
+    coverage: Option<Coverage>,
     model: Option<Product>,
     count: i32,
     size: [i32; 2],
@@ -340,6 +371,7 @@ impl Renderer {
                 color,
                 fbo: gl.create_framebuffer()?,
                 depth: gl.create_renderbuffer()?,
+                coverage: Coverage::new(gl),
                 model: None,
                 count: 0,
                 size: [0; 2],
@@ -356,7 +388,7 @@ impl Renderer {
             let previous = gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(pipe.fbo));
             gl.bind_texture(glow::TEXTURE_2D, Some(pipe.color));
-            let supported = pipe.resize(gl, [8, 8]);
+            let supported = pipe.resize(gl, [8, 8], false);
             gl.bind_texture(glow::TEXTURE_2D, None);
             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, previous);
             let renderer = Self(Arc::new(Mutex::new(pipe)));
@@ -386,7 +418,7 @@ impl Renderer {
     }
 
     pub fn destroy(self, gl: &glow::Context) {
-        let g = self
+        let mut g = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -396,6 +428,9 @@ impl Renderer {
             gl.delete_vertex_array(g.vao);
             gl.delete_program(g.surface);
             gl.delete_program(g.composite);
+            if let Some(aa) = g.coverage.take() {
+                aa.destroy(gl);
+            }
             gl.delete_framebuffer(g.fbo);
             gl.delete_renderbuffer(g.depth);
             gl.delete_texture(g.color);
@@ -425,7 +460,7 @@ impl Pipeline {
         self.model = Some(model);
     }
 
-    unsafe fn resize(&mut self, gl: &glow::Context, [w, h]: [i32; 2]) -> bool {
+    unsafe fn resize(&mut self, gl: &glow::Context, [w, h]: [i32; 2], still: bool) -> bool {
         unsafe {
             gl.tex_image_2d(
                 glow::TEXTURE_2D,
@@ -445,6 +480,50 @@ impl Pipeline {
                 Some(self.color),
                 0,
             );
+            if let Some(aa) = &self.coverage {
+                if still {
+                    // A baked 2D view needs no multisample storage.
+                    gl.bind_renderbuffer(glow::RENDERBUFFER, Some(aa.color));
+                    gl.renderbuffer_storage(glow::RENDERBUFFER, glow::RGBA8, 0, 0);
+                } else {
+                    gl.framebuffer_renderbuffer(
+                        glow::DRAW_FRAMEBUFFER,
+                        glow::DEPTH_ATTACHMENT,
+                        glow::RENDERBUFFER,
+                        None,
+                    );
+                    if gl.check_framebuffer_status(glow::DRAW_FRAMEBUFFER)
+                        != glow::FRAMEBUFFER_COMPLETE
+                    {
+                        return false;
+                    }
+                    gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(aa.draw));
+                    for (attachment, target, format) in [
+                        (glow::COLOR_ATTACHMENT0, aa.color, glow::RGBA8),
+                        (glow::DEPTH_ATTACHMENT, self.depth, glow::DEPTH_COMPONENT24),
+                    ] {
+                        gl.bind_renderbuffer(glow::RENDERBUFFER, Some(target));
+                        gl.renderbuffer_storage_multisample(glow::RENDERBUFFER, 4, format, w, h);
+                        gl.framebuffer_renderbuffer(
+                            glow::DRAW_FRAMEBUFFER,
+                            attachment,
+                            glow::RENDERBUFFER,
+                            Some(target),
+                        );
+                    }
+                    gl.bind_renderbuffer(glow::RENDERBUFFER, None);
+                    let complete = gl.check_framebuffer_status(glow::DRAW_FRAMEBUFFER)
+                        == glow::FRAMEBUFFER_COMPLETE;
+                    gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(self.fbo));
+                    if complete {
+                        self.size = [w, h];
+                        return true;
+                    }
+                    // Fall back to the ordinary supersampled target on drivers
+                    // that can't combine these multisample formats.
+                    self.coverage.take().unwrap().destroy(gl);
+                }
+            }
             gl.bind_renderbuffer(glow::RENDERBUFFER, Some(self.depth));
             gl.renderbuffer_storage(glow::RENDERBUFFER, glow::DEPTH_COMPONENT24, w, h);
             gl.framebuffer_renderbuffer(
@@ -475,9 +554,11 @@ impl Pipeline {
             (View::still(scene.model).1, 2.5)
         } else {
             let size = info.viewport.size();
+            // Trade some shading work for much denser silhouette coverage.
+            let scale = if self.coverage.is_some() { 1.25 } else { 1.5 };
             (
                 size,
-                (1024. / size.max_elem()).min(1.5 * info.pixels_per_point),
+                (1024. / size.max_elem()).min(scale * info.pixels_per_point),
             )
         };
         let dims = [size.x, size.y].map(|x| (density * x).round().max(1.) as i32);
@@ -500,9 +581,15 @@ impl Pipeline {
                 }
                 self.rendered = None;
                 gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(self.fbo));
-                if self.size != dims && !self.resize(gl, dims) {
+                if (self.size != dims || was_still != scene.still)
+                    && !self.resize(gl, dims, scene.still)
+                {
                     gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, dst);
                     return;
+                }
+                let coverage = self.coverage.as_ref().filter(|_| !scene.still);
+                if let Some(aa) = coverage {
+                    gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(aa.draw));
                 }
                 gl.viewport(0, 0, dims[0], dims[1]);
                 gl.disable(glow::SCISSOR_TEST);
@@ -526,6 +613,25 @@ impl Pipeline {
                 gl.uniform_1_f32(self.density.as_ref(), density);
                 gl.draw_elements(glow::TRIANGLES, self.count, glow::UNSIGNED_INT, 0);
                 gl.disable(glow::DEPTH_TEST);
+                if let Some(aa) = coverage {
+                    let src = gl.get_parameter_framebuffer(glow::READ_FRAMEBUFFER_BINDING);
+                    gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(aa.draw));
+                    gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(self.fbo));
+                    let [width, height] = dims;
+                    gl.blit_framebuffer(
+                        0,
+                        0,
+                        width,
+                        height,
+                        0,
+                        0,
+                        width,
+                        height,
+                        glow::COLOR_BUFFER_BIT,
+                        glow::NEAREST,
+                    );
+                    gl.bind_framebuffer(glow::READ_FRAMEBUFFER, src);
+                }
                 gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, dst);
                 if scene.still {
                     // Once baked only the color image is needed. Drop the mesh

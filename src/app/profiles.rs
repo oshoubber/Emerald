@@ -10,6 +10,151 @@ fn setup_header(index: Option<usize>) -> f32 {
     if index.is_none() { 83. } else { 61. }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProfileState {
+    Offline,
+    Empty,
+    Unavailable,
+    Current,
+    Apply,
+}
+
+impl ProfileState {
+    fn for_device(profile: &Preset, device: Option<&Device>, draft: Option<&Draft>) -> Self {
+        let Some(d) = device.filter(|d| !d.waiting) else {
+            return Self::Offline;
+        };
+        let Some(settings) = profile.assignments.get(&d.key) else {
+            return Self::Unavailable;
+        };
+        if settings.is_empty() {
+            return Self::Empty;
+        }
+        let mut state = Self::Unavailable;
+        for setting in settings {
+            if let Some(op) = compatible_setting(d, setting) {
+                if !draft.is_some_and(|draft| draft.matches_profile(&op)) {
+                    return Self::Apply;
+                }
+                state = Self::Current;
+            }
+        }
+        state
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Offline => "Offline",
+            Self::Empty => "Empty",
+            Self::Unavailable => "Unavailable",
+            Self::Current => "Current",
+            Self::Apply => "Apply",
+        }
+    }
+}
+
+// Several profiles can describe the same live values. Prefer a matching
+// setup link, then the default, without claiming an unapplied link is live.
+fn current_profile<'a>(
+    profiles: impl Iterator<Item = &'a Preset>,
+    device: Option<&Device>,
+    draft: Option<&Draft>,
+    linked: Option<&String>,
+) -> Option<&'a str> {
+    profiles
+        .filter(|p| ProfileState::for_device(p, device, draft) == ProfileState::Current)
+        .max_by_key(|p| (linked == Some(&p.name), p.is_default()))
+        .map(|p| p.name.as_str())
+}
+
+struct DeviceHeading<'a> {
+    title: &'a str,
+    icon: u32,
+    online: bool,
+    summary: &'a str,
+    color: C,
+    expanded: bool,
+    feedback: bool,
+}
+
+fn device_heading(u: &mut Ui, heading: DeviceHeading<'_>, height: f32) -> Response {
+    let (_, row) = u.allocate_space(vec2(u.available_width(), height));
+    let (response, hover, pressed) = hit(
+        u,
+        row,
+        "profiles",
+        &format!("{} · {}", heading.title, heading.summary),
+    );
+    let open = anim(u, response.id.with("open"), heading.expanded);
+    let p = u.painter();
+    let y = row.center().y;
+    p.rect_filled(
+        row.shrink(pressed),
+        12,
+        WHITE.gamma_multiply(0.065 * hover + 0.07 * open),
+    );
+    let ink = if heading.online {
+        mix(ICE, MINT, hover.max(open))
+    } else {
+        MUTED
+    };
+    device_glyph(
+        p,
+        pos2(row.left() + 22., y),
+        heading.icon,
+        19. + hover - pressed,
+        ink,
+    );
+    let left = row.left() + 46.;
+    let end = row.right() - 39.;
+    let summary = shortened(p, heading.summary, (end - left) * 0.41, bold(14.));
+    let summary_width = if heading.feedback {
+        96.
+    } else {
+        p.layout_no_wrap(summary.clone(), bold(14.), heading.color)
+            .size()
+            .x
+    };
+    let name = shortened(
+        p,
+        heading.title,
+        end - left - summary_width - 16.,
+        bold(15.),
+    );
+    title(
+        p,
+        left,
+        y,
+        &name,
+        15.,
+        if heading.online { WHITE } else { MUTED },
+    );
+    if !heading.feedback {
+        p.text(
+            pos2(end, y),
+            Align2::RIGHT_CENTER,
+            &summary,
+            bold(14.),
+            heading.color,
+        );
+    }
+    let tip = pos2(row.right() - 19., y);
+    let dy = 2.4 * (1. - 2. * open);
+    p.add(Shape::line(
+        vec![
+            tip - vec2(4.8, dy),
+            tip + vec2(0., dy),
+            tip + vec2(4.8, -dy),
+        ],
+        Stroke::new(1.5_f32, mix(MUTED, WHITE, hover)),
+    ));
+    if name != heading.title || summary != heading.summary {
+        response.on_hover_text(format!("{}\n{}", heading.title, heading.summary))
+    } else {
+        response
+    }
+}
+
 impl Draft {
     pub(in crate::app) fn profile_changed(
         &self,
@@ -218,6 +363,48 @@ impl App {
         self.drafts.insert(mouse.key, draft);
     }
 
+    #[cfg(feature = "visual-fixtures")]
+    pub(in crate::app) fn profile_list_fixture(&mut self) {
+        self.batch = None;
+        self.prefs.selected_setup = Some("Gaming".into());
+        let mouse = &self.devices[0];
+        if std::env::args().any(|a| a == "--expanded") {
+            self.expanded_profile_device = Some(mouse.key.clone());
+        }
+        self.drafts.get_mut(&mouse.key).unwrap().live.dpi = Some((400, 400));
+        self.drafts
+            .entry(self.devices[1].key.clone())
+            .or_default()
+            .live
+            .timed_wave = Some(40);
+        for mut d in studio::demo_devices()
+            .into_iter()
+            .filter(|d| !matches!(d.kind, Kind::Mouse | Kind::Keyboard))
+        {
+            d.name = match d.pid {
+                0x0c02 => "Goliathus Extended Chroma".into(),
+                0x056f => "Seiren V3 Chroma".into(),
+                0x0f08 => "Base Station Chroma".into(),
+                _ => d.name,
+            };
+            let op = Change::Light(Effect::Static, [36, 245, 175]);
+            let draft = self.drafts.entry(d.key.clone()).or_default();
+            draft.accepted.push(op.clone());
+            if d.pid == 0x0c02 {
+                if std::env::args().any(|a| a == "--changed") {
+                    self.expanded_profile_device = Some(d.key.clone());
+                }
+                draft.edit(Change::Light(Effect::Off, [0; 3]));
+            }
+            self.prefs.profiles.push(Preset::selected(
+                "Default",
+                &[(d.clone(), vec![op])],
+                &Default::default(),
+            ));
+            self.devices.push(d);
+        }
+    }
+
     fn device_label(&self, key: &str) -> String {
         if let Some(d) = self.devices.iter().find(|d| d.key == key) {
             return name(d).into();
@@ -345,89 +532,179 @@ impl App {
                 "Connect a device to save its settings.",
             );
         }
-        scroll(u, list_inset(left), "saved devices", |u| {
-            for key in keys {
+        let mut expanded = self
+            .expanded_profile_device
+            .take()
+            .filter(|key| keys.contains(&key.as_str()));
+        let mut list = list_inset(left);
+        if !keys.is_empty() {
+            label(
+                &p,
+                left.left() + 18.,
+                left.top() + 54.,
+                "Select a device to switch or save profiles.",
+                14.,
+                MUTED,
+            );
+            list.min.y += 24.;
+        }
+        // Keep a seven-device desk visible at the compact window size.
+        // Extra devices scroll rather than shrinking the hit areas further.
+        let row_height = (list.height() / keys.len().max(1) as f32 - 7.)
+            .floor()
+            .clamp(44., 58.);
+        scroll(u, list, "saved devices", |u| {
+            for (position, &key) in keys.iter().enumerate() {
                 u.push_id(key, |u| {
                     let device = self.devices.iter().find(|d| d.key == key);
                     let available = device.is_some_and(|d| !d.waiting);
-                    let (_, row) = u.allocate_space(vec2(u.available_width(), 46.));
-                    let p = u.painter();
-                    let save = at(row.right() - 62., row.center().y - 16., 60., 32.);
-                    let changed = device.is_some_and(|d| {
-                        self.drafts
-                            .get(key)
-                            .is_some_and(|draft| draft.profile_changed(d, &self.prefs, None))
+                    let draft = self.drafts.get(key);
+                    let changed = device
+                        .zip(draft)
+                        .is_some_and(|(d, draft)| draft.profile_changed(d, &self.prefs, None));
+                    changed_devices += usize::from(changed);
+                    let profiles = self.prefs.profiles.iter().enumerate().filter(|(_, p)| {
+                        p.device() == Some(key)
+                            && (!p.is_default() || !p.assignments[key].is_empty())
                     });
-                    if changed {
-                        changed_devices += 1;
-                    }
-                    let new = at(
-                        if changed {
-                            save.left() - 104.
-                        } else {
-                            save.right() - 98.
-                        },
-                        save.top(),
-                        98.,
-                        32.,
-                    );
-                    p.circle_filled(
-                        pos2(row.left() + 10., row.center().y),
-                        3.5,
-                        if available { MINT } else { MUTED },
-                    );
-                    title(
-                        p,
-                        row.left() + 23.,
-                        row.center().y,
-                        &shortened(
-                            p,
-                            &self.device_label(key),
-                            new.left() - row.left() - 35.,
-                            bold(15.),
-                        ),
-                        15.,
-                        WHITE,
-                    );
-                    if available {
-                        if action(u, new, "Save as new", false, can_save) {
-                            new_profile = true;
-                            save_key = Some(key.to_owned());
-                        }
-                        if changed && action(u, save, "Save", true, can_save) {
-                            save_key = Some(key.to_owned());
-                        }
-                    } else {
-                        label(
-                            p,
-                            save.left() + 8.,
-                            save.center().y,
-                            if device.is_some() {
-                                "Sleeping"
-                            } else {
-                                "Disconnected"
-                            },
-                            13.,
-                            MUTED,
-                        );
-                    }
-                    for (i, profile) in self
-                        .prefs
-                        .profiles
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, p)| p.device() == Some(key))
+                    let linked = self.prefs.current_setup().and_then(|s| s.links.get(key));
+                    let current =
+                        current_profile(profiles.clone().map(|(_, p)| p), device, draft, linked);
+                    let summary;
+                    let (text, color) = if device.is_none() {
+                        ("Disconnected", MUTED)
+                    } else if !available {
+                        ("Sleeping", MUTED)
+                    } else if changed
+                        && (current.is_none() || draft.is_some_and(|s| !s.staged.is_empty()))
                     {
-                        let detail = profile.assignments[key]
-                            .iter()
-                            .map(change_text)
-                            .collect::<Vec<_>>()
-                            .join("  ·  ");
-                        self.profile_row(u, i, &detail, &mut selected, &mut details);
+                        ("Unsaved changes", ORANGE)
+                    } else if let Some(name) = current {
+                        (name, MINT)
+                    } else {
+                        summary = match profiles.clone().count() {
+                            0 => "No profiles".into(),
+                            1 => "1 saved profile".into(),
+                            n => format!("{n} saved profiles"),
+                        };
+                        (summary.as_str(), MUTED)
+                    };
+                    let open = expanded.as_deref() == Some(key);
+                    // A user may collapse this row while a write is in flight.
+                    let feedback = self.batch.as_ref().filter(|batch| {
+                        !open
+                            && profiles.clone().any(|(_, p)| batch.matches(p))
+                            && batch.visible(u.ctx())
+                    });
+                    let header = device_heading(
+                        u,
+                        DeviceHeading {
+                            title: &self.device_label(key),
+                            icon: device.map_or(0xe772, device_icon),
+                            online: available,
+                            summary: text,
+                            color,
+                            expanded: open,
+                            feedback: feedback.is_some(),
+                        },
+                        row_height,
+                    );
+                    if let Some(panel) = feedback.and_then(|batch| {
+                        let status = at(
+                            header.rect.right() - 135.,
+                            header.rect.center().y - 18.,
+                            96.,
+                            36.,
+                        );
+                        batch.show(u, status, self.reduced)
+                    }) {
+                        details = Some(panel);
+                    } else if header.clicked() {
+                        expanded = (!open).then(|| key.to_owned());
+                    }
+                    let mut body = egui::collapsing_header::CollapsingState::load_with_default_open(
+                        u.ctx(),
+                        u.id().with("profile choices"),
+                        false,
+                    );
+                    body.set_open(expanded.as_deref() == Some(key));
+                    let reveal = header.id.with("reveal");
+                    if header.clicked() && !open {
+                        u.data_mut(|data| data.insert_temp(reveal, true));
+                    }
+                    let contents = body.show_body_unindented(u, |u| {
+                        for (i, profile) in profiles {
+                            let detail = profile.assignments[key]
+                                .iter()
+                                .map(change_text)
+                                .collect::<Vec<_>>()
+                                .join("  ·  ");
+                            self.profile_row(u, i, &detail, &mut selected, &mut details);
+                        }
+                        if let Some(d) = device.filter(|_| available) {
+                            let (_, footer) = u.allocate_space(vec2(u.available_width(), 44.));
+                            let save = at(
+                                footer.right() - 6. - 140.,
+                                footer.center().y - 17.,
+                                140.,
+                                34.,
+                            );
+                            let new = at(
+                                if changed {
+                                    save.left() - 122.
+                                } else {
+                                    save.right() - 114.
+                                },
+                                save.top(),
+                                114.,
+                                34.,
+                            );
+                            let has_settings =
+                                draft.is_some_and(|s| !s.profile_options(d).is_empty());
+                            if !has_settings {
+                                label(
+                                    u.painter(),
+                                    footer.left() + 12.,
+                                    footer.center().y,
+                                    "No settings to save yet",
+                                    14.,
+                                    MUTED,
+                                );
+                                return;
+                            }
+                            if new.left() - footer.left() > 113. {
+                                self.profile_saved_notice(u, key, new, footer.left() + 6.);
+                            }
+                            if action(u, new, "Save as new", false, can_save) {
+                                new_profile = true;
+                                save_key = Some(key.to_owned());
+                            }
+                            if changed && action(u, save, "Save to Default", true, can_save) {
+                                save_key = Some(key.to_owned());
+                            }
+                        }
+                    });
+                    if let Some(content) = contents
+                        && body.openness(u.ctx()) >= 1.
+                        && u.data_mut(|data| data.remove_temp::<bool>(reveal))
+                            .is_some()
+                    {
+                        let mut bounds = header.rect.union(content.response.rect);
+                        bounds.max.y = bounds.bottom().min(bounds.top() + list.height());
+                        u.scroll_to_rect(bounds, None);
+                    }
+                    if position + 1 < keys.len() {
+                        let y = u.next_widget_position().y - 3.5;
+                        u.painter().hline(
+                            header.rect.left() + 8. ..=header.rect.right() - 8.,
+                            y,
+                            Stroke::new(1.0_f32, WHITE.gamma_multiply(0.12)),
+                        );
                     }
                 });
             }
         });
+        self.expanded_profile_device = expanded;
 
         if changed_devices > 1 && action(u, primary, "Save session", false, can_save) {
             self.entry.clear();
@@ -548,45 +825,17 @@ impl App {
             let profile = &self.prefs.profiles[index];
             let (_, row) = u.allocate_space(vec2(u.available_width(), 61.));
             let setup = profile.device().is_none();
-            let target = profile
-                .device()
-                .and_then(|key| self.devices.iter().find(|d| d.key == key && !d.waiting));
-            let mut ready = false;
-            let mut current = true;
-            if let Some(d) = target {
-                for saved in &profile.assignments[&d.key] {
-                    let Some(op) = compatible_setting(d, saved) else {
-                        continue;
-                    };
-                    ready = true;
-                    current &= self
-                        .drafts
-                        .get(&d.key)
-                        .is_some_and(|draft| draft.matches_profile(&op));
-                    if !current {
-                        break;
-                    }
-                }
-            }
+            let state = profile.device().map_or(ProfileState::Apply, |key| {
+                ProfileState::for_device(
+                    profile,
+                    self.devices.iter().find(|d| d.key == key),
+                    self.drafts.get(key),
+                )
+            });
             let feedback = self
                 .batch
                 .as_ref()
                 .filter(|b| b.matches(profile) && b.visible(u.ctx()));
-            let action_label = if setup {
-                "Apply"
-            } else if target.is_none() {
-                "Offline"
-            } else if !ready {
-                if profile.assignments.values().all(Vec::is_empty) {
-                    "Empty"
-                } else {
-                    "Unavailable"
-                }
-            } else if current {
-                "Current"
-            } else {
-                "Apply"
-            };
             let mut show_details = false;
             if let Some(open) = library_row(
                 u,
@@ -596,8 +845,8 @@ impl App {
                     name: &profile.name,
                     details: detail,
                     trigger: None,
-                    open_label: feedback.is_none().then_some(action_label),
-                    can_open: !self.busy && (setup || (ready && !current)),
+                    open_label: feedback.is_none().then_some(state.label()),
+                    can_open: !self.busy && state == ProfileState::Apply,
                     can_delete: !self.read_only && !self.writing && !profile.is_default(),
                     delete_label: if setup {
                         "Delete setup"
@@ -1196,6 +1445,46 @@ fn current_profile_uses_readings_and_acknowledged_write_only_settings() {
     assert!(!draft.matches_profile(&level));
     draft.live.brightness = Some(120);
     assert!(draft.matches_profile(&level));
+}
+
+#[test]
+fn device_heading_requires_a_live_match_and_prefers_the_active_link() {
+    let mut d = Device {
+        key: "mouse".into(),
+        dpi_max: Some(30000),
+        ..Device::default()
+    };
+    let mut draft = Draft::default();
+    draft.live.dpi = Some((700, 700));
+    let profiles = [("Default", 700), ("Work", 700), ("Precision", 400)].map(|(name, dpi)| {
+        Preset::selected(
+            name,
+            &[(d.clone(), vec![Change::Dpi(dpi, dpi)])],
+            &Default::default(),
+        )
+    });
+    let selected = String::from("Work");
+    let current = |device: &Device, draft: &Draft, preferred: Option<&String>| {
+        current_profile(profiles.iter(), Some(device), Some(draft), preferred)
+    };
+    assert_eq!(current(&d, &draft, None), Some("Default"));
+    assert_eq!(current(&d, &draft, Some(&selected)), Some("Work"));
+    draft.live.dpi = Some((400, 400));
+    assert_eq!(current(&d, &draft, Some(&selected)), Some("Precision"));
+    d.waiting = true;
+    assert_eq!(current(&d, &draft, None), None);
+    d.waiting = false;
+    draft.live.dpi = None;
+    assert_eq!(current(&d, &draft, None), None);
+    assert_eq!(
+        ProfileState::for_device(&profiles[0], None, Some(&draft)),
+        ProfileState::Offline
+    );
+    d.dpi_max = None;
+    assert_eq!(
+        ProfileState::for_device(&profiles[0], Some(&d), Some(&draft)),
+        ProfileState::Unavailable
+    );
 }
 
 #[test]

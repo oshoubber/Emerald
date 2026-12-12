@@ -23,5 +23,7 @@ void main() {
         vec3 c=texture(image,uv+dir*(i%2==0?0.0036:0.0072)).rgb*1.45;
         bloom+=max(c-vec3(0.59),vec3(0.));
     }
-    outputColor=vec4(src.rgb+bloom*0.046,src.a)*finish.x;
+    // Keep partial coverage visible along the brightest cyan edges.
+    // Plain additive bloom clips the lit side of each edge to white.
+    outputColor=vec4(src.rgb+(1.-src.rgb)*bloom*0.046,src.a)*finish.x;
 }

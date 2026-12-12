@@ -60,7 +60,13 @@ When Windows ends the session for shutdown or restart, Emerald attempts to switc
 
 ## Saving a profile
 
-Every device starts with a Default profile. **Save** updates it with available settings and pending edits. **Save as new** creates another named profile. Saving is local and sends no device commands. In Profiles, use **New setup** to link one profile per device. Choose a **Current setup** to apply it now and restore it on launch. Select **None** to stop automatic restoration. Updating a linked profile changes what the setup applies next time.
+Open **Profiles** to see one row per device. A mint name means the profile matches the device’s current settings. If several match, Emerald prefers the profile linked to your current setup, then **Default**. If Emerald cannot confirm a match, the row shows how many profiles are saved. Pending changes appear in amber.
+
+Select a device to see its settings and saved profiles. **Apply** loads a profile on that device. **Save to Default** updates the device’s Default profile with available settings and pending edits. **Save as new** creates a named copy. Saving is local and sends no device commands.
+
+Use **New setup** to link one profile per device. Choose a **Current setup** to apply it now and restore it on launch. Select **None** to stop automatic restoration. Updating a linked profile changes what the setup applies next time.
+
+![Device profiles with the mouse expanded and a linked Gaming setup](docs/profiles.png)
 
 When applying a setup or device profile, watch the right side of its card. A spinner changes to a green check when all changes are confirmed. Select **Details** on a yellow warning to see skipped or unconfirmed changes.
 
@@ -136,13 +142,13 @@ Previews use a shared model for each family. For example, the BlackWidow V4 Pro 
 
 These illustrations do not determine hardware support. Button assignments, Studio zones and settings still use the device's own capabilities. A connected headset may have a preview with no editable controls.
 
-The 3D view averages four samples from the high-resolution model texture per output pixel before adding the glow. This smooths curves and diagonal edges without another render target. The 2D view keeps its single texture lookup.
+On compatible GPUs the 3D view uses 4× multisample anti-aliasing to smooth the edges of the geometry, including the thin illuminated rims on mats. Emerald then averages four samples from the rendered texture and blends the glow into the remaining color range. If the GPU cannot provide the multisample buffers, the preview falls back to supersampling alone. Switching to 2D releases the multisample storage.
 
 To reproduce the [device gallery](docs/gallery/README.md) and README screenshots with simulated devices, run these commands from the repository root in PowerShell 7.
 
 ```powershell
 cargo build --locked --release --features visual-fixtures
-.\qa\check-layouts.ps1 -Only GalleryKeys,GalleryMice,GalleryAudio,GalleryDesk,GalleryHardware,Buttons,Desk
+.\qa\check-layouts.ps1 -Only GalleryKeys,GalleryMice,GalleryAudio,GalleryDesk,GalleryHardware,Buttons,Desk,ProfileOpen
 ```
 
 The script saves compact and regular captures in `qa/results/layouts`. The documentation uses the regular captures.

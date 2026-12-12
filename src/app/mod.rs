@@ -243,6 +243,7 @@ pub struct App {
     snapshot_mode: bool,
     isolated_capture: bool,
     setup_edit: Preset,
+    expanded_profile_device: Option<String>,
     applying: std::collections::BTreeSet<String>,
     last_scan: Option<f64>,
     scan_err: String,
@@ -494,6 +495,7 @@ impl App {
             snapshot_mode: std::env::var_os("EMERALD_SNAPSHOT").is_some(),
             isolated_capture,
             setup_edit: Default::default(),
+            expanded_profile_device: None,
             applying: Default::default(),
             last_scan: None,
             scan_err: String::new(),
@@ -534,6 +536,9 @@ impl App {
                     batch.finish(0);
                 }
                 app.batch = Some(batch);
+                if std::env::args().any(|a| a == "--profile-list") {
+                    app.profile_list_fixture();
+                }
             }
         }
         app

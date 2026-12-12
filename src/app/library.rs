@@ -985,15 +985,23 @@ fn library_row(u: &Ui, r: Rect, row: LibraryRow<'_>) -> Option<bool> {
         text_right = bounds.left() - 12.;
     }
     let w = text_right - x;
-    title(p, x, y - 10., &shortened(p, name, w, bold(15.)), 15., WHITE);
-    label(
-        p,
-        x,
-        y + 11.,
-        &shortened(p, details, w, FontId::proportional(13.)),
-        13.,
-        MUTED,
-    );
+    let heading = shortened(p, name, w, bold(15.));
+    let summary = shortened(p, details, w, FontId::proportional(13.));
+    title(p, x, y - 10., &heading, 15., WHITE);
+    label(p, x, y + 11., &summary, 13., MUTED);
+    if trigger.is_none() && (heading != name || summary != details) {
+        u.interact(
+            at(x, y - 22., w, 44.),
+            u.id().with("full profile"),
+            Sense::hover(),
+        )
+        .on_hover_ui(|u| {
+            u.strong(name);
+            for setting in details.split("  ·  ") {
+                u.label(setting);
+            }
+        });
+    }
     if let Some(open_label) = open_label {
         if matches!(open_label, "Current" | "Offline" | "Empty" | "Unavailable") {
             p.text(
@@ -1007,12 +1015,8 @@ fn library_row(u: &Ui, r: Rect, row: LibraryRow<'_>) -> Option<bool> {
             return Some(true);
         }
     }
-    if can_delete {
-        if icon(u, remove, delete_label, 0xe74d) {
-            return Some(false);
-        }
-    } else {
-        glyph(p, remove.center(), 0xe74d, 15., c(0x62717b));
+    if can_delete && icon(u, remove, delete_label, 0xe74d) {
+        return Some(false);
     }
     None
 }
