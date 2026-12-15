@@ -61,14 +61,16 @@ When Windows ends the session for shutdown or restart, Emerald attempts to switc
 ## Recording a macro
 
 1. Open **Macros → New macro** and name the recording.
-2. Choose how to record movement and delays. **Record** starts a two-second countdown. Keep Emerald in focus while you perform the sequence. Switching windows ends recording.
-3. Press **F12** or **Esc** to stop. For mouse paths, stopping with the keyboard avoids recording a trip to the Stop button.
+2. Choose the mouse input and delay settings. Click **Record**, then Alt+Tab to your game during the three-second countdown. Emerald records keys and your selected mouse actions in the window that has focus when the countdown ends. Avoid entering private information during a take.
+3. Switch back to Emerald to finish and review the recording. Changing to any other window also ends the take. You can still record inside Emerald and use **Stop recording** or **Esc**.
 4. Select an event to insert an input or delay after it. Use the arrows to move events, edit delays in milliseconds and set **Repeat** from 1 to 100. **Record** appends another take. Older macros open as editable events.
 5. Choose an assignment and **Save macro**. Enable **Shortcuts** on the Macros page for this session. Hold **F12** to cancel playback. Changing the foreground window also stops it.
 
 ![Macro editor with an example mouse drag, delays and two assignments](docs/macros.png)
 
-**Clicks only** captures presses, releases and wheel scrolling without moving the pointer. **Relative** replays pixel distances from the current pointer. **Raw input** records relative mouse counts, which Windows may scale during playback. **Screen** uses desktop positions. **Window** uses positions relative to the target window’s content area. Fixed delays apply between events and preserve the motion within each path. **No delays** also removes timing within paths.
+**Mouse input** defaults to movement, clicks and scrolling together. Choose **Clicks & scrolling** to leave the pointer in place, or **Keyboard only** to ignore mouse actions.
+
+With movement enabled, **From pointer position** replays pixel distances from the current pointer. **Raw movement (games)** records mouse deltas even when a game locks the pointer. Windows may scale them during playback. **Fixed screen positions** uses desktop coordinates. **Positions in window** measures from the recording window’s content area and replays relative to the playback window. Fixed delays apply between events and preserve the motion within each path. **No delays** also removes timing within paths.
 
 **Set device key or button** learns a key, a standard mouse button or a wheel direction from the device you press. It keeps the original action and triggers the macro on release or scroll outside Emerald. Windows must expose the input and identify the device. For example, a Tartarus key can be distinguished from the same letter on a keyboard with a different product ID. Identical models sharing a vendor and product ID use the same assignment.
 

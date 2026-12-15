@@ -204,6 +204,10 @@ fn editing_visibility_and_blending_does_not_replace_the_base() {
     app.click(241., 476.);
     assert_eq!(app.scene().layers[6].blend, Blend::Add);
     app.click(198., 572.);
+    assert_eq!(app.scene().layers[6].opacity, 100);
+    app.pointer(361., 572., Some(true));
+    app.pointer(200., 572., None);
+    app.pointer(200., 572., Some(false));
     assert!((47..=52).contains(&app.scene().layers[6].opacity));
     app.click(125., 412.);
     assert!(!app.ed.stack.blending);

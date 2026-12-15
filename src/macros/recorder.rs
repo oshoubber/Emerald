@@ -1,4 +1,4 @@
-//! Foreground-only recording and opt-in device shortcuts. Windows routes each
+//! Single-window macro recording and opt-in device shortcuts. Windows routes each
 //! raw-input usage to one window per process, so restore winit's registrations.
 use super::{events::*, *};
 use std::cell::RefCell;
@@ -17,7 +17,8 @@ pub enum Timing {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Purpose {
-    Record(Motion, Timing),
+    // None means keyboard only. Motion::Off keeps clicks and scrolling.
+    Record(Option<Motion>, Timing),
     Insert,
     Shortcut,
     Device,
@@ -30,7 +31,7 @@ pub enum ResultData {
     Error(String),
 }
 
-const COUNTDOWN: Duration = Duration::from_secs(2);
+pub const COUNTDOWN: Duration = Duration::from_secs(3);
 const LIMIT: Duration = Duration::from_secs(300);
 const SAMPLE_MS: u32 = 8;
 
@@ -129,6 +130,9 @@ impl Tape {
 
 struct Capture {
     purpose: Purpose,
+    // A take belongs to the window in front at the end of the countdown.
+    // Learning a shortcut or an individual input never leaves Emerald.
+    target: Option<usize>,
     start: Instant,
     tape: Tape,
     stop: [i32; 4],
@@ -137,6 +141,27 @@ struct Capture {
     modifiers: Vec<u16>,
 }
 impl Capture {
+    fn in_countdown(&self) -> bool {
+        matches!(self.purpose, Purpose::Record(..)) && self.start.elapsed() < COUNTDOWN
+    }
+
+    fn sync_window(&mut self, editor: usize, foreground: usize) {
+        if self.result.is_some() || self.in_countdown() {
+            return;
+        }
+        if !matches!(self.purpose, Purpose::Record(..)) {
+            if foreground != editor {
+                self.stop();
+            }
+            return;
+        }
+        if foreground == 0 || self.target.is_some_and(|w| w != foreground) {
+            self.finish_switch();
+        } else if self.target.is_none() {
+            self.target = Some(foreground);
+        }
+    }
+
     fn stop(&mut self) {
         if self.result.is_some() {
             return;
@@ -157,13 +182,22 @@ impl Capture {
         if self.result.is_some() {
             return;
         }
-        if matches!(button, Button::Key(VK_F12 | VK_ESCAPE)) {
+        if (button == Button::Key(VK_F12) && !matches!(self.purpose, Purpose::Record(..)))
+            || (button == Button::Key(VK_ESCAPE)
+                && self
+                    .target
+                    .is_none_or(|w| w == crate::windows::shell::window() as usize))
+        {
             if down {
                 self.stop()
             }
             return;
         }
         if let Purpose::Record(_, timing) = self.purpose {
+            if down && button == Button::Key(VK_TAB) && self.tape.held.iter().any(is_alt) {
+                self.finish_switch();
+                return;
+            }
             self.tape.press(button, down, time, timing);
             return;
         }
@@ -209,12 +243,29 @@ impl Capture {
         self.result = Some(ResultData::Events(vec![step]));
     }
 
+    fn finish_switch(&mut self) {
+        // A trailing Alt-down came from switching windows. Keep intentional
+        // Alt combinations and release their held inputs normally.
+        if let Some(Step::Press(key, true)) = self.tape.events.last()
+            && is_alt(key)
+        {
+            let key = *key;
+            self.tape.held.retain(|b| *b != key);
+            self.tape.events.pop();
+            if matches!(self.tape.events.last(), Some(Step::Delay(_))) {
+                self.tape.events.pop();
+            }
+        }
+        self.stop();
+    }
+
     fn raw(&mut self, hwnd: HWND, packet: &RAWINPUT) {
         if self.result.is_some() {
             return;
         }
-        if unsafe { GetForegroundWindow() } != hwnd {
-            self.stop();
+        let foreground = unsafe { GetForegroundWindow() };
+        self.sync_window(hwnd as usize, foreground as usize);
+        if self.result.is_some() {
             return;
         }
         let elapsed = self.start.elapsed();
@@ -233,10 +284,10 @@ impl Capture {
         let time = msg_time
             .wrapping_sub(*self.origin.get_or_insert(msg_time))
             .min(300_000);
-        let counting = matches!(self.purpose, Purpose::Record(..)) && elapsed < COUNTDOWN;
+        let counting = matches!(self.purpose, Purpose::Record(..)) && self.target.is_none();
         if packet.header.dwType == RIM_TYPEKEYBOARD {
             if let Some((k, down)) = raw_key(packet)
-                && (!counting || matches!(k, VK_ESCAPE | VK_F12))
+                && (!counting || (foreground == hwnd && k == VK_ESCAPE))
             {
                 self.input(device, Button::Key(k), down, time);
             }
@@ -253,19 +304,24 @@ impl Capture {
         }
         let pos = (cursor.x, cursor.y);
         let prev = std::mem::replace(&mut self.tape.position, pos);
-        if unsafe { ScreenToClient(hwnd, &mut cursor) } == 0 {
+        if (foreground == hwnd || matches!(self.purpose, Purpose::Record(Some(Motion::Window), _)))
+            && unsafe { ScreenToClient(foreground, &mut cursor) } == 0
+        {
             return;
         }
         let [l, t, r, bottom] = self.stop;
-        if b.usButtonFlags & 1 != 0 && (l..r).contains(&cursor.x) && (t..bottom).contains(&cursor.y)
+        if foreground == hwnd
+            && b.usButtonFlags & 1 != 0
+            && (l..r).contains(&cursor.x)
+            && (t..bottom).contains(&cursor.y)
         {
             self.stop();
             return;
         }
-        if counting {
+        if counting || matches!(self.purpose, Purpose::Record(None, _)) {
             return;
         }
-        if let Purpose::Record(mode, timing) = self.purpose {
+        if let Purpose::Record(Some(mode), timing) = self.purpose {
             let moved = m.lLastX != 0 || m.lLastY != 0;
             let first_click = matches!(mode, Motion::Window | Motion::Screen)
                 && b.usButtonFlags != 0
@@ -308,6 +364,9 @@ impl Capture {
     }
 }
 
+fn is_alt(key: &Button) -> bool {
+    matches!(key, Button::Key(VK_LMENU | VK_RMENU | VK_MENU))
+}
 fn mouse_buttons(flags: u16) -> impl Iterator<Item = (Button, bool)> {
     (0..10)
         .filter(move |i| flags & (1 << i) != 0)
@@ -460,8 +519,10 @@ pub(crate) fn lost_focus() {
     SOURCE.with(|s| {
         if let Ok(mut guard) = s.try_borrow_mut()
             && let Some(Source::Capture(c)) = guard.as_mut()
+            && (!matches!(c.purpose, Purpose::Record(..))
+                || c.target == Some(crate::windows::shell::window() as usize))
         {
-            c.stop()
+            c.finish_switch()
         }
     });
 }
@@ -558,6 +619,7 @@ impl Recorder {
         }
         let capture = Capture {
             purpose,
+            target: None,
             start,
             stop,
             tape: Tape {
@@ -569,19 +631,28 @@ impl Recorder {
             modifiers: vec![],
         };
         Ok(Self {
-            _registration: Registration::start(Source::Capture(capture), true, true, false)?,
+            _registration: Registration::start(
+                Source::Capture(capture),
+                true,
+                true,
+                matches!(purpose, Purpose::Record(..)),
+            )?,
             purpose,
             start,
         })
     }
-    pub fn poll(&self, stop: [i32; 4]) -> (usize, Option<ResultData>) {
+    pub fn poll(&self, stop: [i32; 4], closing: bool) -> (usize, Option<ResultData>) {
         SOURCE.with(|s| {
             let mut value = s.borrow_mut();
             let Some(Source::Capture(c)) = value.as_mut() else {
                 return (0, Some(ResultData::Cancel));
             };
             c.stop = stop;
-            if self.start.elapsed() >= LIMIT {
+            c.sync_window(
+                crate::windows::shell::window() as usize,
+                unsafe { GetForegroundWindow() } as usize,
+            );
+            if closing || self.start.elapsed() >= LIMIT {
                 c.stop()
             }
             (c.tape.events.len(), c.result.take())
@@ -665,6 +736,7 @@ mod tests {
     fn capture(purpose: Purpose) -> Capture {
         Capture {
             purpose,
+            target: None,
             start: Instant::now(),
             tape: Tape::default(),
             stop: [0; 4],
@@ -674,7 +746,7 @@ mod tests {
         }
     }
     #[test]
-    fn recording_registers_only_for_foreground_and_restores_windows_routes() {
+    fn shortcut_learning_is_foreground_only_and_restores_windows_routes() {
         // Message-only windows cannot become foreground or receive live input here.
         let window = unsafe {
             CreateWindowExW(
@@ -712,7 +784,7 @@ mod tests {
             routes
         };
         let before = devices();
-        let source = Source::Capture(capture(Purpose::Record(Motion::Off, Timing::Recorded)));
+        let source = Source::Capture(capture(Purpose::Shortcut));
         let registration = Registration::for_window(window, source, true, true, false).unwrap();
         assert_eq!(devices(), [(2, 0, window), (6, 0, window)]);
         lost_focus();
@@ -720,7 +792,7 @@ mod tests {
             assert!(matches!(
                 &*s.borrow(),
                 Some(Source::Capture(Capture {
-                    result: Some(ResultData::Events(_)),
+                    result: Some(ResultData::Cancel),
                     ..
                 }))
             ))
@@ -731,16 +803,79 @@ mod tests {
     }
 
     #[test]
+    fn countdown_allows_alt_tab_then_locks_one_window_and_excludes_switch_keys() {
+        let mut take = capture(Purpose::Record(Some(Motion::Raw), Timing::Instant));
+        take.sync_window(10, 10);
+        take.sync_window(10, 20);
+        assert!(take.target.is_none() && take.result.is_none());
+        take.start -= COUNTDOWN;
+        take.sync_window(10, 20);
+        assert_eq!(take.target, Some(20));
+        take.input(1, Button::Mouse(1), true, 0);
+        take.tape
+            .movement(Motion::Raw, Timing::Instant, (17, -5), 10);
+        take.input(1, Button::Mouse(1), false, 20);
+        take.input(1, Button::Key(VK_LMENU), true, 30);
+        take.input(1, Button::Key(VK_TAB), true, 40);
+        take.sync_window(10, 10);
+        take.input(1, Button::Key(VK_X), true, 50);
+        let Some(ResultData::Events(events)) = take.result else {
+            panic!()
+        };
+        assert_eq!(
+            events,
+            vec![
+                Step::Press(Button::Mouse(1), true),
+                Step::Move(
+                    Motion::Raw,
+                    vec![Point {
+                        x: 17,
+                        y: -5,
+                        ms: 0
+                    }]
+                ),
+                Step::Press(Button::Mouse(1), false),
+            ]
+        );
+    }
+    #[test]
+    fn switching_away_finishes_held_keys_and_keeps_shortcut_learning_local() {
+        for purpose in [Purpose::Insert, Purpose::Shortcut, Purpose::Device] {
+            let mut learn = capture(purpose);
+            learn.sync_window(10, 20);
+            assert!(matches!(learn.result, Some(ResultData::Cancel)));
+        }
+        for next in [0, 10, 30] {
+            let mut take = capture(Purpose::Record(None, Timing::Instant));
+            take.start -= COUNTDOWN;
+            take.sync_window(10, 20);
+            take.input(1, Button::Key(VK_W), true, 0);
+            take.sync_window(10, next);
+            take.input(1, Button::Key(VK_S), true, 1);
+            let Some(ResultData::Events(events)) = take.result else {
+                panic!()
+            };
+            assert_eq!(
+                events,
+                vec![
+                    Step::Press(Button::Key(VK_W), true),
+                    Step::Press(Button::Key(VK_W), false)
+                ]
+            );
+        }
+    }
+
+    #[test]
     fn shortcut_learning_and_stopping_never_record_the_stop_key() {
         let mut session = capture(Purpose::Shortcut);
         session.input(1, Button::Key(VK_LCONTROL), true, 0);
         session.input(1, Button::Key(VK_RMENU), true, 5);
         session.input(1, Button::Key(VK_G), true, 10);
         assert!(matches!(session.result, Some(ResultData::Shortcut(ref x)) if x == "Ctrl+Alt+G"));
-        for stop in [VK_ESCAPE, VK_F12] {
-            let mut session = capture(Purpose::Record(Motion::Off, Timing::Instant));
+        {
+            let mut session = capture(Purpose::Record(Some(Motion::Off), Timing::Instant));
             session.input(1, Button::Mouse(4), true, 0);
-            session.input(1, Button::Key(stop), true, 10);
+            session.input(1, Button::Key(VK_ESCAPE), true, 10);
             session.input(1, Button::Key(VK_A), true, 15);
             let Some(ResultData::Events(events)) = session.result else {
                 panic!()
@@ -753,6 +888,19 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn game_recording_does_not_reserve_f12_or_escape() {
+        let mut take = capture(Purpose::Record(None, Timing::Instant));
+        take.start -= COUNTDOWN;
+        take.sync_window(10, 20);
+        for k in [VK_F12, VK_ESCAPE] {
+            take.input(1, Button::Key(k), true, 10);
+            take.input(1, Button::Key(k), false, 20);
+        }
+        assert!(take.result.is_none());
+        assert_eq!(take.tape.events.len(), 4);
     }
 
     #[test]

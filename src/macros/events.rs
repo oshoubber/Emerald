@@ -9,8 +9,8 @@ pub const NUM_ENTER: u16 = 0x10D;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
 pub enum Motion {
-    #[default]
     Off,
+    #[default]
     Relative,
     Raw,
     Screen,

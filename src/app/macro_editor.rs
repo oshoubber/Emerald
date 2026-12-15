@@ -2,12 +2,21 @@
 use super::*;
 use macros::{
     Button as InputButton, Motion, Step,
-    recorder::{Purpose, Recorder, ResultData, Timing},
+    recorder::{COUNTDOWN, Purpose, Recorder, ResultData, Timing},
 };
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum MouseInput {
+    #[default]
+    Movement,
+    Buttons,
+    KeyboardOnly,
+}
 
 #[derive(Default)]
 pub(in crate::app) struct MacroEditor {
     item: MacroDefinition,
+    mouse: MouseInput,
     motion: Motion,
     timing: Timing,
     fixed_ms: u32,
@@ -19,6 +28,28 @@ pub(in crate::app) struct MacroEditor {
     undo: Option<Vec<Step>>,
     reveal: bool,
 }
+#[test]
+fn movement_is_default_and_mouse_choices_are_independent_of_timing() {
+    let mut editor = MacroEditor::default();
+    assert_eq!(
+        editor.record_purpose(),
+        Purpose::Record(Some(Motion::Relative), Timing::Recorded)
+    );
+    editor.timing = Timing::Fixed(75);
+    editor.motion = Motion::Raw;
+    for (mouse, expected) in [
+        (MouseInput::KeyboardOnly, None),
+        (MouseInput::Buttons, Some(Motion::Off)),
+        (MouseInput::Movement, Some(Motion::Raw)),
+    ] {
+        editor.mouse = mouse;
+        assert_eq!(
+            editor.record_purpose(),
+            Purpose::Record(expected, Timing::Fixed(75))
+        );
+    }
+}
+
 fn stop_rect(ctx: &Context) -> Rect {
     Rect::from_center_size(ctx.screen_rect().center() + vec2(0., 88.), vec2(154., 42.))
 }
@@ -127,6 +158,15 @@ fn number(
 }
 
 impl MacroEditor {
+    fn record_purpose(&self) -> Purpose {
+        let motion = match self.mouse {
+            MouseInput::Movement => Some(self.motion),
+            MouseInput::Buttons => Some(Motion::Off),
+            MouseInput::KeyboardOnly => None,
+        };
+        Purpose::Record(motion, self.timing)
+    }
+
     pub(super) fn open(item: &MacroDefinition) -> Result<Self, String> {
         let mut item = item.clone();
         item.events = item.steps()?;
@@ -180,7 +220,7 @@ impl MacroEditor {
         }
         #[cfg(feature = "visual-fixtures")]
         if self.preview_recording {
-            self.paint_capture(u, r, Purpose::Record(self.motion, self.timing), 5.4);
+            self.paint_capture(u, r, self.record_purpose(), 5.4);
             return true;
         }
         false
@@ -190,13 +230,19 @@ impl MacroEditor {
         let p = u.painter();
         let center = r.center();
         let (heading, sub) = match purpose {
-            Purpose::Record(..) if dt < 2. => (
-                format!("Starting in {}", (2. - dt).ceil() as i32),
-                "Keep Emerald in focus. Only record the actions you intend to save.".into(),
+            Purpose::Record(..) if dt < COUNTDOWN.as_secs_f32() => (
+                format!(
+                    "Starting in {}",
+                    (COUNTDOWN.as_secs_f32() - dt).ceil() as i32
+                ),
+                "Alt+Tab to your game now. Switch back to finish.".into(),
             ),
             Purpose::Record(..) => (
-                format!("Recording  ·  {:.1} s", dt - 2.),
-                format!("{} events   ·   Press F12 or Esc to stop", self.count),
+                format!("Recording  ·  {:.1} s", dt - COUNTDOWN.as_secs_f32()),
+                format!(
+                    "{} events   ·   Switching windows ends this take",
+                    self.count
+                ),
             ),
             Purpose::Device => (
                 "Press a device key or button".into(),
@@ -624,7 +670,7 @@ impl App {
             mix(red, WHITE, h * 0.6),
         );
         if a.clicked() {
-            listen = Some(Purpose::Record(ed.motion, ed.timing));
+            listen = Some(ed.record_purpose());
         }
         if action(u, at(x + 120., toolbar, 92., 36.), "+ Input", false, true) {
             listen = Some(Purpose::Insert);
@@ -652,28 +698,45 @@ impl App {
         }
         p.vline(sx - 18., y..=bottom - 21., Stroke::new(1.0f32, LINE));
         let sw = r.right() - sx;
-        title(&p, sx, y + 9., "Mouse movement", 15., WHITE);
+        title(&p, sx, y + 9., "Mouse input", 15., WHITE);
         select(
             u,
-            at(sx, y + 28., sw, 36.),
-            "motion",
-            &mut ed.motion,
+            at(sx, y + 26., sw, 35.),
+            "mouse input",
+            &mut ed.mouse,
             &[
-                (Motion::Off, "Clicks only"),
-                (Motion::Relative, "Relative"),
-                (Motion::Raw, "Raw input"),
-                (Motion::Screen, "Screen"),
-                (Motion::Window, "Window"),
+                (MouseInput::Movement, "Movement, clicks & scrolling"),
+                (MouseInput::Buttons, "Clicks & scrolling"),
+                (MouseInput::KeyboardOnly, "Keyboard only"),
             ],
         );
-        let help = match ed.motion {
-            Motion::Off => "Records buttons and scrolling without moving the pointer.",
-            Motion::Relative => "Replays pixel distances from the current pointer position.",
-            Motion::Raw => "Records sensor deltas. Windows may scale them on playback.",
-            Motion::Window => "Replays positions relative to the target window’s content.",
-            Motion::Screen => "Replays fixed positions across your desktop.",
-        };
-        paragraph(&p, sx, y + 71., sw, help, MUTED);
+        if ed.mouse == MouseInput::Movement {
+            select(
+                u,
+                at(sx, y + 70., sw, 35.),
+                "movement coordinates",
+                &mut ed.motion,
+                &[
+                    (Motion::Relative, "From pointer position"),
+                    (Motion::Raw, "Raw movement (games)"),
+                    (Motion::Screen, "Fixed screen positions"),
+                    (Motion::Window, "Positions in window"),
+                ],
+            );
+        } else {
+            paragraph(
+                &p,
+                sx,
+                y + 72.,
+                sw,
+                if ed.mouse == MouseInput::Buttons {
+                    "Clicks replay wherever the pointer is."
+                } else {
+                    "Mouse actions are ignored."
+                },
+                MUTED,
+            );
+        }
         title(&p, sx, y + 130., "Recording delays", 15., WHITE);
         let mut mode = match ed.timing {
             Timing::Recorded => 0,
@@ -780,7 +843,7 @@ impl App {
             }
         }
         let hint = if ed.item.events.is_empty() {
-            "Recording starts after a 2-second countdown.".into()
+            "Alt+Tab to your game during the 3-second countdown.".into()
         } else {
             let ms = ed.item.events.iter().map(Step::millis).sum::<u128>();
             let insertion = ed
@@ -871,10 +934,7 @@ impl App {
         let Some(session) = &ed.capture else {
             return;
         };
-        if self.closing || !ctx.input(|i| i.focused) || crate::windows::tray::background() {
-            macros::recorder::lost_focus();
-        }
-        let (count, result) = session.poll(stop_pixels(ctx));
+        let (count, result) = session.poll(stop_pixels(ctx), self.closing);
         ed.count = count;
         let Some(result) = result else {
             return;

@@ -559,6 +559,98 @@ fn low_power_threshold_moves_in_five_percent_steps() {
     }
 }
 
+#[test]
+fn slider_only_grabs_the_thumb_and_keeps_the_pointer_offset() {
+    let ctx = Context::default();
+    let mut value = 50;
+    let mut frame = |x: f32, press: Option<bool>| {
+        let pos = pos2(x, 50.);
+        let mut input = RawInput::default();
+        input.events.push(Event::PointerMoved(pos));
+        if let Some(pressed) = press {
+            input.events.push(Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+        }
+        let _ = ctx.run(input, |ctx| {
+            CentralPanel::default().show(ctx, |u| {
+                slider(
+                    u,
+                    at(26., 34., 228., 32.),
+                    "Glass finish",
+                    &mut value,
+                    0..=100,
+                    1,
+                );
+            });
+        });
+        value
+    };
+    frame(190., None);
+    assert_eq!(frame(190., Some(true)), 50);
+    assert_eq!(frame(140., None), 50);
+    assert_eq!(frame(140., Some(false)), 50);
+    assert_eq!(frame(151., Some(true)), 50);
+    assert_eq!(frame(191., None), 70);
+    assert_eq!(frame(301., None), 100);
+    assert_eq!(frame(30., None), 0);
+    assert_eq!(frame(30., Some(false)), 0);
+}
+
+#[test]
+fn slider_hover_eases_both_ways_without_snapping_or_drifting() {
+    let ctx = Context::default();
+    ctx.style_mut(|s| s.animation_time = 0.17);
+    let mut widths = Vec::new();
+    for frame in 0..=30 {
+        let inside = (1..=15).contains(&frame);
+        let input = RawInput {
+            time: Some(frame as f64 / 60.),
+            events: vec![Event::PointerMoved(pos2(
+                if inside { 140. } else { 190. },
+                50.25,
+            ))],
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| {
+            CentralPanel::default().show(ctx, |u| {
+                slider(
+                    u,
+                    at(26., 34.25, 228., 32.),
+                    "Glass finish",
+                    &mut 50,
+                    0..=100,
+                    1,
+                );
+            });
+        });
+        let thumb = output
+            .shapes
+            .iter()
+            .rev()
+            .find_map(|s| match &s.shape {
+                Shape::Rect(r) if r.fill == c(0xf5fff9) => Some(r),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(thumb.round_to_pixels, Some(false));
+        assert_eq!(thumb.rect.center(), pos2(140., 50.25));
+        assert_eq!(thumb.rect.height(), 15.);
+        widths.push(thumb.rect.width());
+    }
+    assert_eq!((widths[0], widths[15], widths[30]), (26., 28., 26.));
+    for (samples, direction) in [(&widths[..=15], 1.), (&widths[15..], -1.)] {
+        assert!(
+            samples
+                .windows(2)
+                .all(|w| (0.0..0.5).contains(&((w[1] - w[0]) * direction)))
+        );
+    }
+}
+
 pub fn scaled_slider(
     u: &Ui,
     r: Rect,
@@ -568,9 +660,6 @@ pub fn scaled_slider(
     step: u16,
     middle: Option<u16>,
 ) -> bool {
-    let a = u
-        .interact(r, u.id().with(name), Sense::click_and_drag())
-        .on_hover_cursor(CursorIcon::PointingHand);
     let before = *v;
     let lo = *range.start();
     let hi = *range.end();
@@ -584,10 +673,30 @@ pub fn scaled_slider(
             .unwrap_or((lo as f32 + hi as f32) * 0.5),
         max: hi as f32,
     };
-    if (a.is_pointer_button_down_on() || a.clicked())
-        && let Some(pt) = a.interact_pointer_pos()
+    // Only the pill and its halo can start a drag. Keep the grab offset
+    // through the drag so clicking the edge of the thumb never jumps.
+    let center = pos2(l + width * scale.fraction(*v as f32).clamp(0., 1.), y);
+    let grab = Rect::from_center_size(center, vec2(36., 26.)).intersect(r);
+    let a = u
+        .interact(grab, u.id().with(name), Sense::click_and_drag())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let drag_id = a.id.with("grab offset");
+    if a.is_pointer_button_down_on()
+        && u.input(|i| i.pointer.primary_pressed())
+        && let Some(start) = u.input(|i| i.pointer.press_origin())
     {
-        let z = scale.value(((pt.x - l) / width).clamp(0., 1.)) - lo as f32;
+        u.data_mut(|m| {
+            m.remove::<f32>(drag_id);
+            if grab.contains(start) {
+                m.insert_temp(drag_id, start.x - center.x);
+            }
+        });
+    }
+    if (a.dragged_by(PointerButton::Primary) || a.drag_stopped_by(PointerButton::Primary))
+        && let Some(pt) = a.interact_pointer_pos()
+        && let Some(offset) = u.data(|m| m.get_temp::<f32>(drag_id))
+    {
+        let z = scale.value(((pt.x - offset - l) / width).clamp(0., 1.)) - lo as f32;
         *v = ((z / step as f32).round() * step as f32 + lo as f32).clamp(lo as f32, hi as f32)
             as u16;
     }
@@ -669,9 +778,15 @@ pub fn scaled_slider(
         );
     }
     let pressed = anim(u, a.id.with("held"), a.is_pointer_button_down_on());
-    let thumb = Rect::from_center_size(pt, vec2(26. + 2. * h, 15. + h - pressed));
-    p.rect_filled(thumb.translate(vec2(0., 1.5)), 9., C::from_black_alpha(55));
-    p.rect_filled(thumb, 9., c(0xf5fff9));
+    // Keep the pill on the track centerline. Pixel snapping would quantize
+    // the entire hover transition into a single step at normal DPI.
+    let thumb = Rect::from_center_size(pt, vec2(26. + 2. * h, 15.));
+    for (rect, ink) in [
+        (thumb.translate(vec2(0., 1.5)), C::from_black_alpha(55)),
+        (thumb, mix(c(0xf5fff9), ACC, 0.22 * pressed)),
+    ] {
+        p.add(egui::epaint::RectShape::filled(rect, 9., ink).with_round_to_pixels(false));
+    }
     before != *v
 }
 pub fn field(
