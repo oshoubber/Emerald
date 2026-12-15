@@ -665,7 +665,7 @@ fn wide_string(data: &[u16]) -> String {
 
 // Xbox drivers can expose only an XInput interface. Read present USB instance
 // IDs on the existing inventory pass. Never open an Xbox endpoint or driver.
-pub(super) fn usb_controllers() -> Vec<(String, u16)> {
+pub(super) fn usb_controllers() -> Vec<(String, u16, String)> {
     use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
         CM_GETIDLIST_FILTER_ENUMERATOR, CM_GETIDLIST_FILTER_PRESENT, CM_Get_Device_ID_List_SizeW,
         CM_Get_Device_ID_ListW,
@@ -684,35 +684,132 @@ pub(super) fn usb_controllers() -> Vec<(String, u16)> {
         .take_while(|s| !s.is_empty())
         .filter_map(|id| {
             let key = String::from_utf16_lossy(id).to_ascii_lowercase();
-            let pid = controller_pid(&key)?;
-            Some((key, pid))
+            let (pid, name) = controller_identity(&key, || windows_controller_name(id))?;
+            Some((key, pid, name))
         })
         .collect()
 }
 
-fn controller_pid(id: &str) -> Option<u16> {
+fn controller_identity(
+    id: &str,
+    unknown: impl FnOnce() -> Option<String>,
+) -> Option<(u16, String)> {
     let (model, instance) = id.strip_prefix(r"usb\vid_1532&pid_")?.split_once('\\')?;
-    if model.len() != 4 || instance.is_empty() {
+    if model.len() != 4 || !model.bytes().all(|b| b.is_ascii_hexdigit()) || instance.is_empty() {
         return None;
     }
     let pid = u16::from_str_radix(model, 16).ok()?;
-    super::catalog::lookup(pid)?
-        .name
-        .starts_with("Razer Wolverine ")
-        .then_some(pid)
+    let name = match super::catalog::lookup(pid) {
+        Some(m) if m.name.starts_with("Razer Wolverine ") => m.name.to_owned(),
+        Some(_) => return None,
+        None => unknown()?,
+    };
+    Some((pid, name))
+}
+
+// New controllers can have different PIDs in XInput, Xbox and HID modes.
+// These labels affect discovery and preview only. Never infer a protocol.
+fn controller_label(product: &str, xbox_driver: impl FnOnce() -> bool) -> Option<String> {
+    let name = product.trim();
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("wolverine") {
+        if lower.contains("v4") && (lower.contains("tournament") || lower.contains("v4 te")) {
+            return Some("Razer Wolverine V4 Tournament Edition".into());
+        }
+        return Some(name.to_owned());
+    }
+    xbox_driver().then(|| "Razer Xbox controller".into())
+}
+
+fn windows_controller_name(id: &[u16]) -> Option<String> {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+        CM_Get_Child, CM_Get_DevNode_PropertyW, CM_Get_Sibling, CM_LOCATE_DEVNODE_NORMAL,
+        CM_Locate_DevNodeW,
+    };
+    use windows_sys::Win32::Devices::Properties::{
+        DEVPKEY_Device_BusReportedDeviceDesc, DEVPKEY_Device_Service, DEVPROP_TYPE_STRING,
+    };
+    use windows_sys::Win32::Foundation::DEVPROPKEY;
+
+    fn property(node: u32, key: &DEVPROPKEY) -> String {
+        let mut value = [0u16; 256];
+        let mut size = size_of_val(&value) as u32;
+        let mut ty = 0;
+        let result = unsafe {
+            CM_Get_DevNode_PropertyW(node, key, &mut ty, value.as_mut_ptr().cast(), &mut size, 0)
+        };
+        if result == CR_SUCCESS && ty == DEVPROP_TYPE_STRING {
+            wide_string(&value)
+        } else {
+            String::new()
+        }
+    }
+
+    let mut node = 0;
+    let terminated = [id, &[0]].concat();
+    if unsafe { CM_Locate_DevNodeW(&mut node, terminated.as_ptr(), CM_LOCATE_DEVNODE_NORMAL) }
+        != CR_SUCCESS
+    {
+        return None;
+    }
+    controller_label(
+        &property(node, &DEVPKEY_Device_BusReportedDeviceDesc),
+        || {
+            let service = |n| property(n, &DEVPKEY_Device_Service).to_ascii_lowercase();
+            let xbox = |s: &str| matches!(s, "xusb21" | "xusb22" | "xboxgip");
+            let parent = service(node);
+            if parent != "usbccgp" {
+                return xbox(&parent);
+            }
+            // A composite device binds the Xbox driver to an interface instead.
+            let mut child = 0;
+            let mut status = unsafe { CM_Get_Child(&mut child, node, 0) };
+            while status == CR_SUCCESS {
+                if xbox(&service(child)) {
+                    return true;
+                }
+                status = unsafe { CM_Get_Sibling(&mut child, child, 0) };
+            }
+            false
+        },
+    )
 }
 
 #[test]
-fn usb_fallback_only_accepts_known_controller_parents() {
-    assert_eq!(controller_pid(r"usb\vid_1532&pid_0a4c\test"), Some(0x0a4c));
+fn usb_fallback_only_accepts_razer_controller_parents() {
+    let known = controller_identity(r"usb\vid_1532&pid_0a4c\test", || panic!()).unwrap();
+    assert_eq!(known.0, 0x0a4c);
     for id in [
         r"usb\vid_1532&pid_0a4c&mi_01\test",
         r"usb\vid_1532&pid_0a24\test",
         r"usb\vid_045e&pid_0a4c\test",
-        r"usb\vid_1532&pid_ffff\test",
+        r"usb\vid_045e&pid_ffff\test",
+        r"usb\vid_1532&pid_ffff&mi_00\test",
     ] {
-        assert_eq!(controller_pid(id), None);
+        assert_eq!(controller_identity(id, || panic!()), None);
     }
+}
+
+#[test]
+fn v4_tournament_uses_windows_product_name_without_borrowing_v3_pid() {
+    let id = r"usb\vid_1532&pid_ffff\test";
+    for desc in [
+        "Razer Wolverine V4 Tournament Edition",
+        "WOLVERINE V4 TE (XInput)",
+    ] {
+        let (pid, name) = controller_identity(id, || controller_label(desc, || panic!())).unwrap();
+        assert_eq!(pid, 0xffff);
+        assert_eq!(name, "Razer Wolverine V4 Tournament Edition");
+        assert_ne!(pid, super::wolverine::PID);
+    }
+    assert_eq!(
+        controller_identity(id, || controller_label("USB Hub", || false)),
+        None
+    );
+    assert_eq!(
+        controller_label("Controller", || true).as_deref(),
+        Some("Razer Xbox controller")
+    );
 }
 
 fn razer_product(path: &str) -> Option<u16> {

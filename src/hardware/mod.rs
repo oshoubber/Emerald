@@ -275,22 +275,31 @@ fn physical_devices() -> Result<BTreeMap<String, PhysicalDevice>, String> {
 
 fn add_usb_controllers(
     devices: &mut BTreeMap<String, PhysicalDevice>,
-    parents: Vec<(String, u16)>,
+    parents: Vec<(String, u16, String)>,
 ) {
-    for (key, pid) in parents {
+    for (key, pid, name) in parents {
         // If a HID parent couldn't be resolved, prefer the existing entry to
         // duplicating it. Distinct resolved instances of one model stay distinct.
+        if let Some(existing) = devices.get_mut(&key) {
+            if existing.name.is_none() || name.to_ascii_lowercase().contains("wolverine") {
+                existing.name = Some(name);
+            }
+            continue;
+        }
         if devices
             .iter()
             .any(|(id, d)| d.pid == pid && !id.starts_with(r"usb\"))
         {
             continue;
         }
-        devices.entry(key).or_insert_with(|| PhysicalDevice {
-            pid,
-            name: None,
-            endpoints: Vec::new(),
-        });
+        devices.insert(
+            key,
+            PhysicalDevice {
+                pid,
+                name: Some(name),
+                endpoints: Vec::new(),
+            },
+        );
     }
 }
 
@@ -689,17 +698,48 @@ mod tests {
     #[test]
     fn controller_inventory_preserves_two_units_without_duplicate_hid_entries() {
         let mut map = BTreeMap::new();
-        let unit = (r"usb\vid_1532&pid_0a4c\one".to_owned(), 0x0a4c);
+        let unit = (
+            r"usb\vid_1532&pid_0a4c\one".to_owned(),
+            0x0a4c,
+            "Razer Wolverine V3 Pro".into(),
+        );
         add_usb_controllers(
             &mut map,
             vec![
                 unit.clone(),
                 unit,
-                (r"usb\vid_1532&pid_0a4c\two".into(), 0x0a4c),
+                (
+                    r"usb\vid_1532&pid_0a4c\two".into(),
+                    0x0a4c,
+                    "Razer Wolverine V3 Pro".into(),
+                ),
             ],
         );
         assert_eq!(map.len(), 2);
         assert!(map.values().all(|d| d.endpoints.is_empty()));
+    }
+
+    #[test]
+    fn v4_usb_name_is_preserved_with_or_without_a_generic_hid_interface() {
+        let key = r"usb\vid_1532&pid_ffff\one".to_owned();
+        let name = "Razer Wolverine V4 Tournament Edition";
+        for hid in [false, true] {
+            let mut map = BTreeMap::new();
+            if hid {
+                map.insert(
+                    key.clone(),
+                    PhysicalDevice {
+                        pid: 0xffff,
+                        name: Some("Controller".into()),
+                        endpoints: vec![],
+                    },
+                );
+            }
+            add_usb_controllers(&mut map, vec![(key.clone(), 0xffff, name.into())]);
+            assert_eq!(map.len(), 1);
+            assert_eq!(map[&key].name.as_deref(), Some(name));
+            assert!(Lighting::for_pid(map[&key].pid).is_none());
+        }
     }
 
     #[test]

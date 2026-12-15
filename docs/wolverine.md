@@ -8,7 +8,13 @@ This build has passed simulated tests. It still needs a test on a physical contr
 - **Demo** — Run `Emerald.exe --demo-wolverine --customize` to try the animated model and four temporary profiles. Changes disappear when you close the demo. The demo never opens the controller or runs its motors.
 - **Other connections** — The receiver, 8K PC edition and other Wolverine variants have a visual button map only. Connecting the wrong variant will not unlock the wired controls.
 
-## Try one change first
+## Wolverine V4 Tournament Edition
+
+Connect the controller by USB. Emerald checks the product name reported by Windows even if the USB ID is missing from the catalog. This does not require Synapse. The V4 uses the existing six-button Wolverine layout for preview. Onboard editing remains limited to the wired V3 Pro in PC mode.
+
+If you see **Razer Xbox controller**, Windows identified the driver but didn't provide a Wolverine model name. Open **ⓘ** and share the USB ID and [controller mode](https://www.pcgamingwiki.com/wiki/Controller%3ARazer_Wolverine_V4) with your report. If the controller is missing, check Windows Game Controllers (`joy.cpl`) and include just the VID and PID from Device Manager. Omit serial numbers.
+
+## Try one change first on the V3 Pro
 
 1. Under **Active profile**, choose a spare slot and select **Use profile**. This switches the controller's active onboard settings. Emerald leaves the other slots alone.
 2. In **Customize**, hover over M3 to locate it. Select it, choose **Controller** and pick Y. You can also choose a keyboard key, return to Default or disable an assignment. M1 and M2 are the extra bumpers. M3 through M6 are the rear paddles.

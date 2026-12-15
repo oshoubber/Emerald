@@ -213,9 +213,11 @@ impl Product {
         let has = |part| contains(name, part);
         if has("wolverine") && !has("v2 pro") && !has("ps5") && !has("playstation") {
             let tournament = has("tournament") || has(" TE");
-            Self::Controller(if has("V3") && tournament {
+            // V4 has the same six auxiliary button positions as the V3 family.
+            let modern = has("V3") || has("V4");
+            Self::Controller(if modern && tournament {
                 Wolverine::V3Tournament
-            } else if has("V3") {
+            } else if modern {
                 Wolverine::V3
             } else if has("V2") && has("Chroma") {
                 Wolverine::Chroma
@@ -383,6 +385,11 @@ mod tests {
     fn usb_labels_refine_generic_illustrations() {
         for (name, visual) in [
             ("Wolverine V2 Pro", Product::Module),
+            (
+                "Razer Wolverine V4 Tournament Edition",
+                Product::Controller(Wolverine::V3Tournament),
+            ),
+            ("Wolverine V4 Pro", Product::Controller(Wolverine::V3)),
             (
                 "RAZER WOLVERINE V3 PRO FOR XBOX",
                 Product::Controller(Wolverine::V3),

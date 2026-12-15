@@ -4,11 +4,11 @@
 
 Adjust sensitivity, map buttons, layer lighting effects and switch your whole desk between profiles. Emerald runs as one portable executable and keeps your settings on your PC.
 
-[Download v0.4.0 for Windows x64](https://github.com/oshoubber/Emerald/releases/tag/v0.4.0) · [Check your device](docs/lighting-compatibility.md) · [Browse all 46 previews](docs/gallery/README.md)
+[Download v0.4.1 for Windows x64](https://github.com/oshoubber/Emerald/releases/tag/v0.4.1) · [Check your device](docs/lighting-compatibility.md) · [Browse all 46 previews](docs/gallery/README.md)
 
 ![Emerald showing a Basilisk V3 Pro in Customize with the wheel click highlighted on the 3D button map](docs/devices.png)
 
-**New in v0.4.0** · [Signed in-app updates](docs/updates.md) and experimental controls for the wired Wolverine V3 Pro for Xbox. If you use v0.3.1 or earlier, download this release manually once. Future updates appear beside Settings.
+**New in v0.4.1** · Improved Wolverine V4 detection, in-game macro recording and smoother sliders. On v0.4.0, open **Settings → About Emerald → Check for updates** to get the [signed update](docs/updates.md). On v0.3.1 or earlier, download the executable manually once.
 
 Try [Wolverine V3 Pro controls](docs/wolverine.md) with the interactive 3D model. The wired Xbox model has experimental support for onboard profiles, assignments, tuning and lighting. [Other Wolverines](docs/gallery/README.md#controllers) have a visual button map.
 
