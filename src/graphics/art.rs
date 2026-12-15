@@ -1,4 +1,4 @@
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2, pos2, vec2};
 
@@ -7,7 +7,7 @@ const KEY_LABEL: Color32 = rgb(211, 231, 219);
 const SHIFT_LABEL: Color32 = rgb(156, 186, 168);
 
 /// Draws the ANSI BlackWidow Elite with row-major hardware colors and reports the LED under the pointer.
-fn draw_keys(
+pub fn draw_keys(
     painter: &Painter,
     rect: Rect,
     colors: &[[u8; 3]],
@@ -18,35 +18,6 @@ fn draw_keys(
             .get(index)
             .map_or(Color32::BLACK, |&[r, g, b]| rgb(r, g, b))
     })
-}
-
-/// Applies a pointer trajectory to every LED hit box it crosses, then paints the updated keyboard.
-pub fn paint_keys(
-    painter: &Painter,
-    rect: Rect,
-    colors: &mut [[u8; 3]],
-    pointer: Option<Pos2>,
-    stroke: &[Pos2],
-    color: [u8; 3],
-) -> (Option<(usize, String)>, bool) {
-    if stroke.is_empty() {
-        return (draw_keys(painter, rect, colors, pointer), false);
-    }
-
-    let colors = RefCell::new(colors);
-    let touched = Cell::new(false);
-    let hovered = draw_keyboard(painter, rect, pointer, |index, bounds| {
-        let mut colors = colors.borrow_mut();
-        let Some(key) = colors.get_mut(index) else {
-            return Color32::BLACK;
-        };
-        if bounds.is_positive() && stroke_hits(bounds, stroke) {
-            *key = color;
-            touched.set(true);
-        }
-        rgb(key[0], key[1], key[2])
-    });
-    (hovered, touched.get())
 }
 
 fn draw_keyboard(
@@ -64,39 +35,6 @@ fn draw_keyboard(
         paint_tile(&art, tile);
     }
     art.hovered.into_inner()
-}
-
-fn stroke_hits(bounds: Rect, stroke: &[Pos2]) -> bool {
-    stroke.first().is_some_and(|point| bounds.contains(*point))
-        || stroke
-            .windows(2)
-            .any(|points| segment_hits(bounds, points[0], points[1]))
-}
-
-fn segment_hits(bounds: Rect, from: Pos2, to: Pos2) -> bool {
-    if !from.is_finite() || !to.is_finite() {
-        return false;
-    }
-    // Intersect the segment's parameter interval with the two axis-aligned slabs.
-    let mut enter = 0.0_f32;
-    let mut exit = 1.0_f32;
-    for (start, end, min, max) in [
-        (from.x, to.x, bounds.min.x, bounds.max.x),
-        (from.y, to.y, bounds.min.y, bounds.max.y),
-    ] {
-        let delta = end - start;
-        if delta == 0.0 {
-            if start < min || start > max {
-                return false;
-            }
-        } else {
-            let first = (min - start) / delta;
-            let last = (max - start) / delta;
-            enter = enter.max(first.min(last));
-            exit = exit.min(first.max(last));
-        }
-    }
-    enter <= exit
 }
 
 struct KeyPainter<'a> {
@@ -667,54 +605,5 @@ mod tests {
                 assert!(checked_nine);
             }
         }
-    }
-
-    #[test]
-    fn paints_every_key_crossed_between_pointer_samples() {
-        let context = egui::Context::default();
-        let rect = Rect::from_min_size(Pos2::ZERO, KEYBOARD_SIZE);
-        let input = egui::RawInput {
-            screen_rect: Some(rect),
-            ..Default::default()
-        };
-        let _ = context.run(input, |context| {
-            let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new("keyboard"));
-            let painter = context.layer_painter(layer);
-            let mut colors = [[0; 3]; 132];
-            let brush = [15, 220, 145];
-            let a = pos2(80.0, 117.0);
-            let d = pos2(130.0, 117.0);
-            let w = pos2(99.0, 92.0);
-
-            let (hovered, touched) =
-                paint_keys(&painter, rect, &mut colors, Some(d), &[a, d], brush);
-            assert_eq!(hovered, Some((70, "D".to_owned())));
-            assert!(touched);
-            let painted: Vec<_> = colors
-                .iter()
-                .enumerate()
-                .filter_map(|(index, color)| (*color == brush).then_some(index))
-                .collect();
-            assert_eq!(painted, [68, 69, 70]); // A, S, D
-
-            let (hovered, touched) = paint_keys(&painter, rect, &mut colors, Some(w), &[w], brush);
-            assert_eq!(hovered, Some((47, "W".to_owned())));
-            assert!(touched);
-            assert_eq!(colors[47], brush);
-
-            let start = pos2(80.0, 106.0);
-            let end = pos2(130.0, 106.0);
-            let (hovered, touched) = paint_keys(
-                &painter,
-                rect,
-                &mut colors,
-                Some(end),
-                &[start, end],
-                [0; 3],
-            );
-            assert_eq!(hovered, None);
-            assert!(!touched);
-            assert_eq!(&colors[68..=70], &[brush; 3]);
-        });
     }
 }

@@ -171,9 +171,8 @@ pub fn start(ctx: egui::Context, prefs: &crate::storage::Prefs) -> (Sender<Job>,
     let levels = prefs.lighting_levels.clone();
     std::thread::spawn(move || {
         #[cfg(feature = "visual-fixtures")]
-        let fixture = std::env::var_os("EMERALD_SNAPSHOT").and_then(|_| {
-            std::env::args().find(|a| matches!(a.as_str(), "--mouse-fixture" | "--key-painter"))
-        });
+        let fixture = std::env::var_os("EMERALD_SNAPSHOT")
+            .and_then(|_| std::env::args().find(|a| a == "--mouse-fixture"));
         let mut power = power::Power::default();
         power.settings = settings;
         power.levels = levels;
@@ -213,57 +212,35 @@ pub fn start(ctx: egui::Context, prefs: &crate::storage::Prefs) -> (Sender<Job>,
                 }
             };
             #[cfg(feature = "visual-fixtures")]
-            if let Some(fixture) = fixture.as_deref()
-                && !matches!(job, Job::Stop { .. })
-            {
+            if fixture.is_some() && !matches!(job, Job::Stop { .. }) {
                 if let Job::Scan(_) | Job::Read(_) | Job::Buttons(_) = job {
                     let key = "fixture".to_owned();
-                    let (device, sample) = if fixture == "--key-painter" {
-                        (
-                            Device {
-                                key: key.clone(),
-                                name: "Razer BlackWidow Elite".into(),
-                                pid: 0x0228,
-                                kind: Kind::Keyboard,
-                                connection: "USB".into(),
-                                effects: vec![Effect::Static, Effect::Wave, Effect::Off],
-                                brightness: true,
-                                ..Default::default()
-                            },
-                            Reading {
-                                brightness: Some(179),
-                                light: Some((Effect::Static, [36, 245, 175])),
-                                ..Default::default()
-                            },
-                        )
-                    } else {
-                        (
-                            Device {
-                                key: key.clone(),
-                                name: "Razer Basilisk V3 Pro".into(),
-                                pid: 0xab,
-                                kind: Kind::Mouse,
-                                connection: "Mouse Dock Pro".into(),
-                                dpi_max: Some(30000),
-                                idle: true,
-                                rates: vec![1000],
-                                effects: vec![Effect::Wave, Effect::Off],
-                                brightness: true,
-                                ..Default::default()
-                            },
-                            Reading {
-                                dpi: Some((700, 700)),
-                                rate: Some(1000),
-                                idle: Some(180),
-                                scroll_mode: Some(ScrollMode::Tactile),
-                                scroll_acceleration: Some(false),
-                                smart_reel: Some(true),
-                                low_power_threshold: Some(30),
-                                buttons: hardware::mouse_bindings::captured_buttons(),
-                                ..Default::default()
-                            },
-                        )
-                    };
+                    let (device, sample) = (
+                        Device {
+                            key: key.clone(),
+                            name: "Razer Basilisk V3 Pro".into(),
+                            pid: 0xab,
+                            kind: Kind::Mouse,
+                            connection: "Mouse Dock Pro".into(),
+                            dpi_max: Some(30000),
+                            idle: true,
+                            rates: vec![1000],
+                            effects: vec![Effect::Wave, Effect::Off],
+                            brightness: true,
+                            ..Default::default()
+                        },
+                        Reading {
+                            dpi: Some((700, 700)),
+                            rate: Some(1000),
+                            idle: Some(180),
+                            scroll_mode: Some(ScrollMode::Tactile),
+                            scroll_acceleration: Some(false),
+                            smart_reel: Some(true),
+                            low_power_threshold: Some(30),
+                            buttons: hardware::mouse_bindings::captured_buttons(),
+                            ..Default::default()
+                        },
+                    );
                     emit(Event::Devices(vec![device]));
                     emit(Event::Sample(key, sample));
                 }

@@ -9,15 +9,16 @@ Search for your model and match the connection. A keyboard may have different pr
 | DPI, polling, sleep | Experimental mouse controls. Battery readings depend on the connection. |
 | Mouse + lighting | Basilisk V3 Pro controls, including button assignments. The Mouse Dock Pro can also expose a paired mouse. |
 | Keys + lighting | BlackWidow Elite lighting, key assignments and software keyboard controls. |
+| Controller (experimental) | Onboard assignments and tuning in PC mode, subject to firmware support. See [Wolverine setup](wolverine.md). |
 | Dock + lighting | Mouse Dock Pro lighting and paired mouse discovery. |
 
-**Seiren V3 Chroma** (USB `0x056F`) has a dedicated microphone and lighting implementation outside the 294-entry catalog. Other Seiren models may receive a family preview from their USB name.
+**Seiren V3 Chroma** (USB `0x056F`) has a dedicated microphone and lighting implementation outside the 302-entry catalog. Other Seiren models may receive a family preview from their USB name.
 
-**Wolverine controllers** have an interactive button map. The [wired V3 Pro in PC mode](wolverine.md) also has experimental onboard controls. USB IDs follow the [original Wolverine](https://www.pcgamingwiki.com/wiki/Controller%3ARazer_Wolverine), [V2](https://www.pcgamingwiki.com/wiki/Controller%3ARazer_Wolverine_V2) and [V3](https://www.pcgamingwiki.com/wiki/Controller%3ARazer_Wolverine_V3) hardware tables and the [V3 Pro receiver report](https://github.com/openrazer/openrazer/issues/2672). A receiver entry identifies the USB adapter. It cannot confirm that the controller is awake or paired.
+**Wolverine controllers** have an interactive button map. [V3 and V4 PC connections](wolverine.md) have experimental onboard controls. USB IDs follow the [original Wolverine](https://www.pcgamingwiki.com/wiki/Controller%3ARazer_Wolverine), [V2](https://www.pcgamingwiki.com/wiki/Controller%3ARazer_Wolverine_V2) and [V3](https://www.pcgamingwiki.com/wiki/Controller%3ARazer_Wolverine_V3) hardware tables and the [V3 Pro receiver report](https://github.com/openrazer/openrazer/issues/2672). A receiver entry identifies the USB adapter. It cannot confirm that the controller is awake or paired.
 
 ## Catalog
 
-The catalog has 73 IDs with lighting controls, 7 with experimental mouse controls, 1 experimental controller and 213 with previews only. If you see **Detected only** on an ID with controls, include the exact connection, USB ID and model in your [report](https://github.com/oshoubber/Emerald/issues). Omit serial numbers.
+The catalog has 73 IDs with lighting controls, 7 with experimental mouse controls, 11 experimental controller connections and 211 with previews or mode guidance only. If you see **Detected only** on an ID with controls, include the exact connection, USB ID and model in your [report](https://github.com/oshoubber/Emerald/issues). Omit serial numbers.
 
 <details>
 <summary>How to read the technical columns</summary>
@@ -296,13 +297,21 @@ The comparison uses [OpenRGB detection and controller data at 86938c5](https://g
 | 0x0A15 | Razer Wolverine Tournament Edition | USB | Preview only | — | Controller layout |
 | 0x0A29 | Razer Wolverine V2 | USB | Preview only | — | Controller layout |
 | 0x0A2E | Razer Wolverine V2 Chroma | USB | Preview only | — | Controller layout |
-| 0x0A3F | Razer Wolverine V3 Pro | Receiver | Preview only | — | Controller layout |
-| 0x0A43 | Razer Wolverine V3 Tournament Edition | USB | Preview only | — | Controller layout |
-| 0x0A45 | Razer Wolverine V3 Tournament Edition | USB | Preview only | — | Controller layout |
+| 0x0A3F | Razer Wolverine V3 Pro | Receiver | Preview only | — | [Switch to PC mode](wolverine.md) |
+| 0x0A43 | Razer Wolverine V3 Tournament Edition | USB | Preview only | — | [Switch to PC mode](wolverine.md) |
+| 0x0A45 | Razer Wolverine V3 Tournament Edition | USB | Controller (experimental) | — | [PC mode](wolverine.md) |
 | 0x0A4C | Razer Wolverine V3 Pro | Cable | Controller (experimental) | — | [PC mode](wolverine.md) |
-| 0x0A57 | Razer Wolverine V3 Pro 8K PC | Cable | Preview only | — | Controller layout |
-| 0x0A59 | Razer Wolverine V3 Pro 8K PC | Receiver | Preview only | — | Controller layout |
-| 0x0A5A | Razer Wolverine V3 Tournament Edition 8K PC | USB | Preview only | — | Controller layout |
+| 0x0A57 | Razer Wolverine V3 Pro 8K PC | Cable | Controller (experimental) | — | [PC mode](wolverine.md) |
+| 0x0A59 | Razer Wolverine V3 Pro 8K PC | Receiver | Controller (experimental) | — | [PC mode](wolverine.md) |
+| 0x0A5A | Razer Wolverine V3 Tournament Edition 8K PC | USB | Controller (experimental) | — | [PC mode](wolverine.md) |
+| 0x0A74 | Razer Wolverine V4 Pro | Cable | Controller (experimental) | — | [PC mode](wolverine.md) |
+| 0x0A75 | Razer Wolverine V4 Pro | Cable | Controller (experimental) | — | [PC mode](wolverine.md) |
+| 0x0A76 | Razer Wolverine V4 Pro | Receiver | Preview only | — | [Switch to PC mode](wolverine.md) |
+| 0x0A78 | Razer Wolverine V4 Pro | Receiver | Controller (experimental) | — | [PC mode](wolverine.md) |
+| 0x0A79 | Razer Wolverine V4 Pro | Receiver | Controller (experimental) | — | [PC mode](wolverine.md) |
+| 0x0A7A | Razer Wolverine V4 Tournament Edition | Cable | Preview only | — | [Switch to PC mode](wolverine.md) |
+| 0x0A7C | Razer Wolverine V4 Tournament Edition | Cable | Controller (experimental) | — | [PC mode](wolverine.md) |
+| 0x0A7D | Razer Wolverine V4 Tournament Edition | Cable | Controller (experimental) | — | [PC mode](wolverine.md) |
 | 0x0C00 | Razer Firefly | USB | Preview only | 0/1/2 | Detection only in reference data |
 | 0x0C01 | Razer Goliathus | USB | Lighting | 0/1/2 | Extended lighting, test pending |
 | 0x0C02 | Razer Goliathus Extended | USB | Lighting | 0/1/2 | Device-specific implementation |

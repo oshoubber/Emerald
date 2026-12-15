@@ -62,6 +62,9 @@ impl App {
                 state.rear = customize;
                 state.pinned = None;
             }
+            if panel.selected == Some(Control::Share) && panel.open_row.is_some() {
+                state.rear = false;
+            }
             if panel.show_back {
                 state.rear = true;
             }
@@ -129,7 +132,7 @@ impl App {
             if let Some(key) = clicked {
                 panel.pick(key, self.tab);
             }
-            if state.rear && self.tab == Tab::Customize {
+            if self.tab == Tab::Customize {
                 selected = hovered.or(panel.row_hover.take()).or(panel.selected);
             } else if state.rear && panel.triggers {
                 selected = hovered.or(panel.row_hover.take());
@@ -205,22 +208,7 @@ impl App {
                 footer - 28. * h,
                 Stroke::new(1.0_f32, WHITE.gamma_multiply(0.14)),
             );
-            label(
-                p,
-                row.left(),
-                footer,
-                if self
-                    .devices
-                    .iter()
-                    .any(|d| d.key == self.device && d.pid == 0x0a3f)
-                {
-                    "Use USB in PC mode to edit"
-                } else {
-                    "Preview only"
-                },
-                14. * s,
-                MUTED,
-            );
+            label(p, row.left(), footer, "Preview only", 14. * s, MUTED);
             if let Some(key) = clicked {
                 state.pinned = (state.pinned != Some(key)).then_some(key);
                 u.ctx().request_repaint();

@@ -187,27 +187,23 @@ impl App {
                 draft.result_since = Some(std::time::Instant::now() - Duration::from_secs(age));
             }
         }
-        let tabs = available_tabs(&d);
+        let mut tabs = available_tabs(&d);
         if !tabs.iter().any(|&(tab, _)| tab == self.tab) {
             self.tab = tabs.first().map_or(Tab::Light, |&(tab, _)| tab);
         }
-        if d.pid == gamepad::PID {
+        if gamepad::supported(d.pid) {
             let profile = draft.controller.get_or_insert_with(|| {
-                Box::new(gamepad::Editor::new(
-                    self.isolated_capture,
-                    self.prefs
-                        .controller_motors
-                        .get(&d.key)
-                        .copied()
-                        .unwrap_or_default(),
-                ))
+                Box::new(gamepad::Editor::new(d.pid, self.isolated_capture))
             });
-            profile.poll(self, &d, u.ctx());
+            profile.poll(&d, u.ctx());
+            if profile.profile.is_none() {
+                tabs.clear();
+            }
             layout.inspector.max.y += 48. * layout.height;
         } else if d.basilisk() && matches!(self.tab, Tab::Mouse | Tab::Customize) {
             layout.inspector.max.y += 54. * layout.height;
         }
-        if d.pid != gamepad::PID && !tabs.is_empty() && self.tab == Tab::Light {
+        if !gamepad::supported(d.pid) && !tabs.is_empty() && self.tab == Tab::Light {
             let state = draft.value();
             let extra = state.studio.is_some()
                 || matches!(
@@ -241,7 +237,7 @@ impl App {
         let popup_open = detail.memory(|m| m.any_popup_open());
         self.device_stage(&mut detail, &layout, &d, &mut draft);
         self.device_badges(&detail, &layout, &d, &draft);
-        if d.pid == gamepad::PID {
+        if gamepad::supported(d.pid) {
             self.device_inspector(&mut detail, &layout, &d, &mut draft, &tabs);
             self.drafts.insert(d.key.clone(), draft);
             return;
@@ -459,7 +455,13 @@ impl App {
             .and_then(|e| e.profile.as_ref()?.battery)
             .or(draft.live.battery);
         let battery = battery_level.map(|value| {
-            if draft.live.charging == Some(true) {
+            if draft
+                .controller
+                .as_ref()
+                .and_then(|e| e.profile.as_ref()?.charging)
+                .or(draft.live.charging)
+                == Some(true)
+            {
                 format!("{value}% charging")
             } else {
                 format!("{value}%")
@@ -520,7 +522,6 @@ impl App {
     fn device_stage(&mut self, u: &mut Ui, layout: &Layout, d: &Device, draft: &mut Draft) {
         let p = u.painter();
         let s = layout.scale;
-        let center = layout.center_at(346.);
         let width = layout.inspector.left() - layout.rail.right();
         if let Some(stage) = &self.stage {
             let t = if self.reduced {
@@ -541,9 +542,6 @@ impl App {
             self.keyboard_stage(u, layout, draft);
         } else if self.tab == Tab::Customize && d.basilisk() && !d.waiting {
             self.mouse_stage(u, layout, draft);
-        } else if self.tab == Tab::Keys {
-            let size = vec2((width - 28. * s).min(610. * s), 244. * s);
-            self.paint_stage(u, Rect::from_center_size(center, size), draft);
         } else {
             let bounds = layout.symbol_bounds();
             let point = bounds.center();
@@ -734,83 +732,6 @@ impl App {
         }
     }
 
-    fn paint_stage(&self, u: &Ui, rect: Rect, draft: &mut Draft) {
-        let ctx = u.ctx();
-        let enabled = self.overlay.is_none();
-        let sense = if enabled {
-            Sense::click_and_drag()
-        } else {
-            Sense::hover()
-        };
-        let response = u.interact(rect, u.id().with("paint"), sense);
-        let pointer = if enabled && (response.hovered() || response.dragged()) {
-            ctx.pointer_hover_pos()
-        } else {
-            None
-        };
-        let id = response.id.with("last stroke");
-        let previous = ctx.data_mut(|data| data.remove_temp::<Pos2>(id));
-        let mut path = Vec::new();
-        if enabled
-            && (response.is_pointer_button_down_on()
-                || response.drag_stopped()
-                || response.clicked())
-        {
-            if let Some(point) = previous {
-                path.push(point);
-            }
-            ctx.input(|input| {
-                for event in &input.events {
-                    match event {
-                        egui::Event::PointerButton {
-                            pos,
-                            button: PointerButton::Primary,
-                            pressed,
-                            ..
-                        } => {
-                            if *pressed {
-                                path.clear();
-                            }
-                            path.push(*pos);
-                            if !pressed {
-                                break;
-                            }
-                        }
-                        egui::Event::PointerMoved(point) if !path.is_empty() => path.push(*point),
-                        _ => {}
-                    }
-                }
-                if path.is_empty()
-                    && let Some(point) = input.pointer.interact_pos()
-                {
-                    path.push(point);
-                }
-            });
-            if response.is_pointer_button_down_on()
-                && let Some(point) = path.last()
-            {
-                ctx.data_mut(|data| data.insert_temp(id, *point));
-            }
-        }
-        let (target, touched) = art::paint_keys(
-            u.painter(),
-            rect,
-            &mut draft.keys,
-            pointer,
-            &path,
-            draft.ink,
-        );
-        if touched {
-            draft.edit(Change::Keys(draft.keys.clone()));
-        }
-        if let Some((key, name)) = target {
-            ctx.set_cursor_icon(CursorIcon::Crosshair);
-            if !touched {
-                response.on_hover_text(format!("{name}   {}", hex(draft.keys[key])));
-            }
-        }
-    }
-
     fn device_inspector(
         &mut self,
         u: &mut Ui,
@@ -827,7 +748,7 @@ impl App {
         // The popup lives on a foreground layer. Keep it inside this frame's
         // animated inspector, with the controller tab strip still visible.
         self.choice_bounds = r.shrink2(vec2(0., 10. * h));
-        if d.pid == gamepad::PID {
+        if gamepad::supported(d.pid) {
             self.choice_bounds.min.y = r.top() + 78. * h;
         }
         if tabs.len() == 1 {
@@ -921,9 +842,7 @@ impl App {
             }
             Tab::Mouse if !tabs.is_empty() => self.performance(&contents, layout, d, draft),
             Tab::Audio | Tab::Controls if d.seiren() => self.microphone(&contents, layout, draft),
-            Tab::Light | Tab::Keys if !tabs.is_empty() => {
-                self.lighting(&contents, layout, d, draft)
-            }
+            Tab::Light if !tabs.is_empty() => self.lighting(&contents, layout, d, draft),
             _ => {
                 let y = r.top() + 132. * h;
                 centered(&p, pos2(r.center().x, y), "Detected only", 22. * s, WHITE);
@@ -1177,18 +1096,16 @@ impl App {
         let s = layout.scale;
         let h = layout.height;
         let p = u.painter();
-        let paint = self.tab == Tab::Keys;
         let (effect, color) = draft.light(d);
-        let ink = if paint { draft.ink } else { color };
+        let ink = color;
         let state = draft.value();
         let active = state.light.map(|(mode, _)| mode);
-        let extra = paint
-            || matches!(
-                active,
-                Some(e) if e.colored() || e == Effect::Wave || crate::hardware::wave::adjustable(d, e)
-            );
-        let power = !paint && crate::hardware::power_supported(d);
-        let studio_height = if !paint && studio::supported(d) {
+        let extra = matches!(
+            active,
+            Some(e) if e.colored() || e == Effect::Wave || crate::hardware::wave::adjustable(d, e)
+        );
+        let power = crate::hardware::power_supported(d);
+        let studio_height = if studio::supported(d) {
             if state.studio.is_some() { 187. } else { 50. }
         } else {
             0.
@@ -1252,12 +1169,11 @@ impl App {
             }
         }
         let [first, brightness, mut last, power_row] = controls.light_rows(
-            paint || !d.effects.is_empty(),
+            !d.effects.is_empty(),
             d.brightness,
             extra,
             power,
-            !paint
-                && active.is_some_and(|e| e.colored() && crate::hardware::wave::adjustable(d, e)),
+            active.is_some_and(|e| e.colored() && crate::hardware::wave::adjustable(d, e)),
         );
         let gap = (27. * s).max(22.);
 
@@ -1293,32 +1209,7 @@ impl App {
             }
         }
 
-        if paint {
-            centered(
-                p,
-                pos2(r.center().x, first.center().y - 26. * h),
-                "Drag across keys to paint",
-                (16. * s).max(12.),
-                WHITE,
-            );
-            let gap = 10. * s;
-            let width = (first.width() - gap) * 0.5;
-            let fill = at(first.left(), first.center().y - 3. * h, width, 40. * h);
-            if action(u, fill, "Fill all", false, true) {
-                draft.keys.fill(draft.ink);
-                draft.edit(Change::Keys(draft.keys.clone()));
-            }
-            if action(
-                u,
-                fill.translate(vec2(width + gap, 0.)),
-                "Clear all",
-                false,
-                true,
-            ) {
-                draft.keys.fill([0; 3]);
-                draft.edit(Change::Keys(draft.keys.clone()));
-            }
-        } else if !d.effects.is_empty() {
+        if !d.effects.is_empty() {
             let display = if matches!(draft.latest("Lighting"), Some(Change::Keys(_))) {
                 "Painted keys"
             } else if let Some((effect, _)) = draft.value().light {
@@ -1408,7 +1299,7 @@ impl App {
         }
 
         let timed = crate::hardware::wave::supported(d);
-        if !paint && active == Some(Effect::Wave) && d.seiren() && !timed {
+        if active == Some(Effect::Wave) && d.seiren() && !timed {
             let row = last;
             divider(p, row);
             let y = row.center().y;
@@ -1421,7 +1312,7 @@ impl App {
                     "The Seiren runs its own Wave animation and does not report a speed.",
                 );
         }
-        if !paint && active == Some(Effect::Wave) && (d.wave_speed() || timed) {
+        if active == Some(Effect::Wave) && (d.wave_speed() || timed) {
             let row = last;
             divider(p, row);
             let delay = if timed {
@@ -1456,7 +1347,7 @@ impl App {
             }
         }
 
-        if !paint && let Some(e) = active.filter(|e| crate::hardware::wave::adjustable(d, *e)) {
+        if let Some(e) = active.filter(|e| crate::hardware::wave::adjustable(d, *e)) {
             // Colored effects share the extra space with their palette.
             let mut speed_row = last;
             if e.colored() {
@@ -1508,12 +1399,10 @@ impl App {
                 });
             }
         }
-        if paint || active.is_some_and(Effect::colored) {
+        if active.is_some_and(Effect::colored) {
             let palette = last;
             divider(p, palette);
-            let label = if paint {
-                "Brush color"
-            } else if effect == Effect::Breathing {
+            let label = if effect == Effect::Breathing {
                 "Breathing color"
             } else if effect == Effect::Reactive {
                 "Flash color"
@@ -1547,13 +1436,8 @@ impl App {
             let start = palette.center().x - 3. * spacing;
             for (index, color) in INKS.into_iter().enumerate() {
                 let position = pos2(start + index as f32 * spacing, palette.center().y + 20. * h);
-                if swatch(
-                    u,
-                    position,
-                    color,
-                    ink == color && (paint || effect.colored()),
-                ) {
-                    choose_ink(draft, paint, effect, color);
+                if swatch(u, position, color, ink == color && (effect.colored())) {
+                    choose_ink(draft, effect, color);
                 }
             }
         }
@@ -1579,11 +1463,6 @@ impl App {
         {
             draft.staged.clear();
             draft.result = None;
-            draft.keys = if let Some(Change::Keys(keys)) = draft.latest("Lighting") {
-                keys.clone()
-            } else {
-                vec![draft.ink; 132]
-            };
         }
         let pending = draft.staged.iter().any(|op| self.tab.contains(op));
         let pair_width = (r.width() - 12. * s) * 0.5;
@@ -1697,19 +1576,17 @@ impl App {
     }
 }
 
-pub(super) fn choose_ink(draft: &mut Draft, keys: bool, effect: Effect, color: [u8; 3]) {
+pub(super) fn choose_ink(draft: &mut Draft, effect: Effect, color: [u8; 3]) {
     draft.ink = color;
-    if !keys {
-        let effect = if effect.colored() {
-            effect
-        } else {
-            Effect::Static
-        };
-        let speed = draft.value().effect_speed;
-        draft.edit(speed.map_or(Change::Light(effect, color), |n| {
-            Change::PacedEffect(effect, color, n)
-        }));
-    }
+    let effect = if effect.colored() {
+        effect
+    } else {
+        Effect::Static
+    };
+    let speed = draft.value().effect_speed;
+    draft.edit(speed.map_or(Change::Light(effect, color), |n| {
+        Change::PacedEffect(effect, color, n)
+    }));
 }
 
 impl Tab {
@@ -1721,9 +1598,9 @@ impl Tab {
             | Change::TrackingDistance(_)
             | Change::LowPowerThreshold(_) => self == Self::Mouse,
             Change::Audio(_) | Change::Mic(_) => matches!(self, Self::Audio | Self::Controls),
-            Change::Keys(_) => self == Self::Keys,
-            Change::Brightness(_) => matches!(self, Self::Light | Self::Keys),
-            Change::Studio(_)
+            Change::Keys(_)
+            | Change::Brightness(_)
+            | Change::Studio(_)
             | Change::PacedEffect(..)
             | Change::TimedWave(_)
             | Change::Light(..)
@@ -1734,12 +1611,15 @@ impl Tab {
 }
 
 fn available_tabs(d: &Device) -> Vec<(Tab, &'static str)> {
-    if d.pid == gamepad::PID {
+    if gamepad::supported(d.pid) {
         return vec![
             (Tab::Mouse, "Performance"),
             (Tab::Customize, "Customize"),
             (Tab::Light, "Lighting"),
-        ];
+        ]
+        .into_iter()
+        .filter(|(tab, _)| *tab != Tab::Light || gamepad::pad::lighting(d.pid))
+        .collect();
     }
     let mut tabs = Vec::with_capacity(3);
     if d.seiren() {
@@ -1754,9 +1634,6 @@ fn available_tabs(d: &Device) -> Vec<(Tab, &'static str)> {
     }
     if !d.effects.is_empty() || d.brightness {
         tabs.push((Tab::Light, "Lighting"));
-    }
-    if d.pid == 0x0228 && !d.effects.is_empty() {
-        tabs.push((Tab::Keys, "Key painter"));
     }
     tabs
 }
@@ -1958,4 +1835,20 @@ fn wave_slider(u: &Ui, bar: Rect, rate: &mut u16, delay: Option<u8>, s: f32, leg
     };
     centered(p, pt, "Default", font, ink);
     changed
+}
+
+#[test]
+fn blackwidow_keeps_customization_and_quick_lighting() {
+    let d = Device {
+        pid: 0x0228,
+        kind: Kind::Keyboard,
+        effects: vec![Effect::Static],
+        ..Device::default()
+    };
+    let tabs = available_tabs(&d);
+    assert_eq!(
+        tabs.iter().map(|x| x.1).collect::<Vec<_>>(),
+        ["Customize", "Lighting"]
+    );
+    assert!(Tab::Light.contains(&Change::Keys(vec![[0; 3]; 132])));
 }

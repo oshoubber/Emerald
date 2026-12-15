@@ -131,7 +131,7 @@ impl App {
                     .or_else(|| u.ctx().pointer_hover_pos())
             })
             .flatten();
-        let (hovered, _) = art::paint_keys(&p, board, colors, pointer, &[], [0; 3]);
+        let hovered = art::draw_keys(&p, board, colors, pointer);
         if let Some((index, name)) = hovered {
             let key = key_for_led(index);
             if source_supported(key) {
@@ -824,7 +824,7 @@ fn keyboard_art_selects_the_corresponding_windows_keys() {
         },
         |ctx| {
             let art = ctx.layer_painter(LayerId::background());
-            let mut colors = [[0; 3]; KEY_COLUMNS * KEY_ROWS.len()];
+            let colors = [[0; 3]; KEY_COLUMNS * KEY_ROWS.len()];
             for (point, key) in [
                 (pos2(35., 37.), 0x1B),
                 (pos2(80., 117.), u16::from(b'A')),
@@ -833,7 +833,7 @@ fn keyboard_art_selects_the_corresponding_windows_keys() {
                 (pos2(586., 157.), NUM_ENTER),
                 (pos2(325., 169.), 0), // Fn is internal to the keyboard.
             ] {
-                let (hover, _) = art::paint_keys(&art, rect, &mut colors, Some(point), &[], [0; 3]);
+                let hover = art::draw_keys(&art, rect, &colors, Some(point));
                 assert_eq!(key_for_led(hover.unwrap().0), key);
             }
         },

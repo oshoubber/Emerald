@@ -295,7 +295,7 @@ pub(super) fn lookup(pid: u16) -> Option<Model> {
         0x0527 => ("Razer Kraken Ultimate", Audio, Usb, None),
         0x0560 => ("Razer Kraken Kitty Edition V2", Audio, Usb, None),
         0x0A24 => ("Razer BlackWidow V3 Tenkeyless", Keyboard, Usb, Some(0x3F)),
-        // Preview IDs only. See the Wolverine references in docs/lighting-compatibility.md.
+        // PC mode and Xbox mode can enumerate separately. See docs/wolverine.md.
         0x0A14 => ("Razer Wolverine Ultimate", Other, Usb, None),
         0x0A15 => ("Razer Wolverine Tournament Edition", Other, Usb, None),
         0x0A29 => ("Razer Wolverine V2", Other, Usb, None),
@@ -307,6 +307,9 @@ pub(super) fn lookup(pid: u16) -> Option<Model> {
         0x0A57 => ("Razer Wolverine V3 Pro 8K PC", Other, Cable, None),
         0x0A59 => ("Razer Wolverine V3 Pro 8K PC", Other, Receiver, None),
         0x0A5A => ("Razer Wolverine V3 Tournament Edition 8K PC", Other, Usb, None),
+        0x0A74 | 0x0A75 => ("Razer Wolverine V4 Pro", Other, Cable, None),
+        0x0A76 | 0x0A78 | 0x0A79 => ("Razer Wolverine V4 Pro", Other, Receiver, None),
+        0x0A7A | 0x0A7C | 0x0A7D => ("Razer Wolverine V4 Tournament Edition", Other, Cable, None),
         0x0C00 => ("Razer Firefly", Mat, Usb, None),
         0x0C01 => ("Razer Goliathus", Mat, Usb, None),
         0x0C02 => ("Razer Goliathus Extended", Mat, Usb, None),

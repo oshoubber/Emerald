@@ -199,6 +199,52 @@ impl HidHandle {
         self.exchange_razer_locked(report_id, payload, ReplyTiming::fast(delay))
     }
 
+    // Check the report ID against the descriptor locally, before any traffic.
+    pub(super) fn supports_feature(&self, id: u8) -> bool {
+        use windows_sys::Win32::Devices::HumanInterfaceDevice::{
+            HidP_Feature, HidP_InitializeReportForID,
+        };
+        let mut buffer = vec![0; self.feature_len];
+        unsafe {
+            let mut data = 0;
+            if !HidD_GetPreparsedData(self.raw, &mut data) {
+                return false;
+            }
+            let status = HidP_InitializeReportForID(
+                HidP_Feature,
+                id,
+                data,
+                buffer.as_mut_ptr(),
+                buffer.len() as u32,
+            );
+            HidD_FreePreparsedData(data);
+            status == HIDP_STATUS_SUCCESS
+        }
+    }
+
+    // Sage controllers require pacing between transfers in both directions.
+    pub(super) fn exchange_controller(
+        &self,
+        id: u8,
+        packet: [u8; RAZER_REPORT_SIZE],
+    ) -> Result<[u8; RAZER_REPORT_SIZE], String> {
+        let _guard = self
+            .exchange_lock
+            .lock()
+            .map_err(|_| "HID exchange lock failed")?;
+        let delay = Duration::from_millis(30);
+        thread::sleep(delay);
+        self.exchange_razer_locked(
+            id,
+            packet,
+            ReplyTiming {
+                delay,
+                polls: 3,
+                ..ReplyTiming::SLOW
+            },
+        )
+    }
+
     pub fn exchange_razer_slow(
         &self,
         report_id: u8,

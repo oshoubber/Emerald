@@ -383,8 +383,8 @@ pub fn discover() -> Result<Vec<Device>, String> {
                             .unwrap_or_else(|| format!("Razer USB device {pid:04X}")),
                         kind: model.as_ref().map_or(Kind::Other, |m| m.kind),
                         connection: model.map_or("USB", |m| m.link.label()).into(),
-                        note: if pid == wolverine::PID {
-                            "Experimental controller support. Use a USB cable in PC mode."
+                        note: if wolverine::supported(pid) {
+                            "Experimental controller support. Use PC mode for onboard changes."
                         } else {
                             "No controls available for this device"
                         }
@@ -760,7 +760,7 @@ mod tests {
             assert_eq!(cells.next(), Some(entry.name));
             let controls = cells.nth(1).unwrap();
             let (expected, category) = match pid {
-                wolverine::PID => ("Controller (experimental)", 3),
+                _ if wolverine::pc_mode(pid) => ("Controller (experimental)", 3),
                 KEYBOARD => ("Keys + lighting", 0),
                 0x00a4 => ("Dock + lighting", 0),
                 0x00aa | 0x00ab => ("Mouse + lighting", 0),
@@ -775,7 +775,7 @@ mod tests {
             catalog.is_empty(),
             "missing product IDs in the compatibility table"
         );
-        assert_eq!(counts, [73, 7, 213, 1], "update published coverage counts");
+        assert_eq!(counts, [73, 7, 211, 11], "update published coverage counts");
     }
 
     #[test]

@@ -42,7 +42,6 @@ enum Page {
 enum Tab {
     #[default]
     Light,
-    Keys,
     Mouse,
     Audio,
     Controls,
@@ -101,7 +100,6 @@ struct Draft {
     applied: Vec<Change>,
     accepted: Vec<Change>,
     ink: [u8; 3],
-    keys: Vec<[u8; 3]>,
     result_since: Option<std::time::Instant>,
     result: Option<(String, bool)>,
 }
@@ -120,7 +118,6 @@ impl Default for Draft {
             applied: vec![],
             accepted: vec![],
             ink: INKS[0],
-            keys: vec![INKS[0]; 132],
             result_since: None,
             result: None,
         }
@@ -258,6 +255,7 @@ pub struct App {
     expanded_profile_device: Option<String>,
     applying: std::collections::BTreeSet<String>,
     last_scan: Option<f64>,
+    switching_controller: Option<(String, f64)>,
     scan_err: String,
     info_opened_at: f64,
     overlay: Option<Overlay>,
@@ -433,8 +431,12 @@ impl App {
             // Offline fixtures never start a hardware worker or persist preferences.
             let (events, receive) = std::sync::mpsc::channel();
             if controller_demo {
+                let demo_pid = std::env::args()
+                    .find_map(|a| u16::from_str_radix(a.strip_prefix("--device=")?, 16).ok())
+                    .filter(|pid| gamepad::pad::pc_mode(*pid))
+                    .unwrap_or(gamepad::pad::PID);
                 let mut controller =
-                    crate::hardware::preview_device(gamepad::PID).expect("Wolverine catalog entry");
+                    crate::hardware::preview_device(demo_pid).expect("Wolverine catalog entry");
                 controller.connection = "Simulated".into();
                 let _ = events.send(Update::Devices(vec![controller]));
                 let _ = events.send(Update::Done);
@@ -527,6 +529,7 @@ impl App {
             expanded_profile_device: None,
             applying: Default::default(),
             last_scan: None,
+            switching_controller: None,
             scan_err: String::new(),
             info_opened_at: 0.,
             overlay: None,
@@ -583,10 +586,11 @@ impl App {
         app
     }
     fn select(&mut self, d: &Device, time: f64) {
+        self.switching_controller = None;
         self.device = d.key.clone();
         self.tab = if d.seiren() {
             Tab::Audio
-        } else if d.dpi_max.is_some() || d.waiting || d.pid == gamepad::PID {
+        } else if d.dpi_max.is_some() || d.waiting || gamepad::supported(d.pid) {
             Tab::Mouse
         } else {
             Tab::Light
@@ -796,29 +800,51 @@ impl App {
                             }
                         }
                     }
-                    if !devs.iter().any(|d| d.key == self.device) {
-                        let key_painter = self.capture.is_some()
-                            && std::env::args().any(|arg| arg == "--key-painter");
-                        let preferred = std::env::args()
-                            .find_map(|a| {
-                                u16::from_str_radix(a.strip_prefix("--device=")?, 16).ok()
-                            })
-                            .or(key_painter.then_some(0x0228));
-                        if let Some(first) = devs
+                    // Windows can send an empty inventory between the Xbox and PC identities.
+                    let missing = !devs.iter().any(|d| d.key == self.device);
+                    if missing
+                        && let Some(old) = self
+                            .devices
                             .iter()
-                            .find(|d| Some(d.pid) == preferred)
+                            .find(|d| d.key == self.device && gamepad::mode_help(d.pid))
+                    {
+                        self.switching_controller = Some((old.name.clone(), time + 10.));
+                    }
+                    let switched =
+                        self.switching_controller
+                            .as_ref()
+                            .and_then(|(name, deadline)| {
+                                if time > *deadline {
+                                    return None;
+                                }
+                                let mut matching = devs
+                                    .iter()
+                                    .filter(|d| d.name == *name && gamepad::pad::pc_mode(d.pid));
+                                let only = matching.next()?;
+                                matching.next().is_none().then_some(only)
+                            });
+                    if missing || switched.is_some() {
+                        let preferred = std::env::args().find_map(|a| {
+                            u16::from_str_radix(a.strip_prefix("--device=")?, 16).ok()
+                        });
+                        if let Some(first) = switched
+                            .or_else(|| devs.iter().find(|d| Some(d.pid) == preferred))
                             .or_else(|| devs.first())
                         {
+                            let reconnect = switched.is_some();
+                            let pending = self.switching_controller.take();
                             self.select(first, time);
+                            if !reconnect {
+                                self.switching_controller =
+                                    pending.filter(|(_, deadline)| *deadline >= time);
+                            }
                             if std::env::args().any(|arg| arg == "--device-info") {
                                 self.open(Overlay::Info(first.clone()), ctx);
                             }
-                            if key_painter && first.blackwidow() {
-                                self.tab = Tab::Keys;
-                            } else if std::env::args().any(|arg| arg == "--customize")
+                            if (std::env::args().any(|arg| arg == "--customize") || reconnect)
                                 && (first.basilisk()
                                     || first.blackwidow()
-                                    || first.pid == gamepad::PID)
+                                    || gamepad::supported(first.pid))
                             {
                                 self.tab = Tab::Customize;
                             } else if self.capture.is_some()
@@ -828,7 +854,7 @@ impl App {
                                 self.tab = Tab::Light;
                                 self.open_lighting_power(first, ctx);
                             } else if std::env::args().any(|arg| arg == "--lighting")
-                                && (!first.effects.is_empty() || first.pid == gamepad::PID)
+                                && (!first.effects.is_empty() || gamepad::supported(first.pid))
                             {
                                 self.tab = Tab::Light;
                             } else if first.seiren()
@@ -857,7 +883,7 @@ impl App {
                         && !self.snapshot_mode
                         && devs.iter().any(|d| {
                             !d.waiting
-                                && d.pid != gamepad::PID
+                                && !gamepad::supported(d.pid)
                                 && self.prefs.default_index(&d.key).is_none_or(|i| {
                                     d.pid == 0x0c04
                                         && crate::hardware::wave::supported(d)
@@ -866,7 +892,10 @@ impl App {
                         })
                     {
                         let mut prefs = self.prefs.clone();
-                        for d in devs.iter().filter(|d| !d.waiting && d.pid != gamepad::PID) {
+                        for d in devs
+                            .iter()
+                            .filter(|d| !d.waiting && !gamepad::supported(d.pid))
+                        {
                             let i = prefs.ensure_default(d);
                             if d.pid == 0x0c04
                                 && prefs.profiles[i].assignments[&d.key].is_empty()
@@ -997,11 +1026,6 @@ impl App {
                             };
                         }
                         s.applied(&op);
-                        if let Change::Keys(ref colors) = op
-                            && !s.staged.iter().any(|c| matches!(c, Change::Keys(_)))
-                        {
-                            s.keys.clone_from(colors);
-                        }
                         s.accepted.retain(|a| !service::same_field(a, &op));
                         if service::matches_value(&s.live, &op).is_none() {
                             service::set(&mut s.accepted, op);

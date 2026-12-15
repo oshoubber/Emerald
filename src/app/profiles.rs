@@ -515,14 +515,14 @@ impl App {
         let mut keys: Vec<&str> = self
             .devices
             .iter()
-            .filter(|d| d.pid != gamepad::PID)
+            .filter(|d| !gamepad::supported(d.pid))
             .map(|d| d.key.as_str())
             .collect();
         for key in self.prefs.profiles.iter().filter_map(Preset::device) {
             if self
                 .devices
                 .iter()
-                .any(|d| d.key == key && d.pid == gamepad::PID)
+                .any(|d| d.key == key && gamepad::supported(d.pid))
             {
                 continue;
             }

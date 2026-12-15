@@ -1,38 +1,42 @@
-# Wolverine V3 Pro for Xbox · Experimental support
+# Wolverine controllers
 
-This build has passed simulated tests. It still needs a test on a physical controller. Use a spare onboard profile and record its original values before making changes.
+**Experimental in Emerald v0.4.2.** Reports and layouts have been tested in simulation. Physical testing of the new controls is still needed. Start with a spare onboard profile and note the original assignment.
 
-## Connect or try the demo
+## Connect the V4 Tournament Edition
 
-- **Controller** — Connect the Xbox Wolverine V3 Pro directly by USB in PC mode. Close Razer Controller Setup and Synapse, then open Emerald and choose the wired controller under Devices. Look for USB ID `1532:0A4C` in the information panel.
-- **Demo** — Run `Emerald.exe --demo-wolverine --customize` to try the animated model and four temporary profiles. Changes disappear when you close the demo. The demo never opens the controller or runs its motors.
-- **Other connections** — The receiver, 8K PC edition and other Wolverine variants have a visual button map only. Connecting the wrong variant will not unlock the wired controls.
+1. Plug the controller into the PC. Emerald recognizes USB ID `1532:0A7A` even without Synapse.
+2. Hold **Function + Menu** and press **A** for PC XInput. Use **Y** for PC HID instead. Windows may briefly disconnect the controller. The PC IDs are `0A7C` and `0A7D`. To return to Xbox mode, hold the same two buttons and press **X**. See the [V4 Tournament Edition guide](https://manuals.plus/m/b8186923586d41e688b264d12e0e24962f9525e3b09763fec84868a8b179deb1).
+3. Open **Devices → Wolverine → Customize**. Choose a spare **Active profile** and select **Use profile**. Switching changes the active slot on the controller.
+4. Select **M3**, choose **Y**, then **Apply changes**. A check mark means the controller reported the requested settings back. Test it in a game or a controller tester and restore the previous assignment when done.
 
-## Wolverine V4 Tournament Edition
+If you cannot open the editor, wake the controller, close other controller software and check the USB ID under **ⓘ**. If the configuration interface is missing, switch PC modes. If a change fails, inspect **Check controller** and reload. Some settings may already have applied.
 
-Connect the controller by USB. Emerald checks the product name reported by Windows even if the USB ID is missing from the catalog. This does not require Synapse. The V4 uses the existing six-button Wolverine layout for preview. Onboard editing remains limited to the wired V3 Pro in PC mode.
+## Controls
 
-If you see **Razer Xbox controller**, Windows identified the driver but didn't provide a Wolverine model name. Open **ⓘ** and share the USB ID and [controller mode](https://www.pcgamingwiki.com/wiki/Controller%3ARazer_Wolverine_V4) with your report. If the controller is missing, check Windows Game Controllers (`joy.cpl`) and include just the VID and PID from Device Manager. Omit serial numbers.
+- **Customize** · Assign M1–M6 and Share where the firmware exposes them. Choose controller buttons, sensitivity clutches, media controls, profile navigation or keyboard shortcuts. In Keyboard, select modifiers and a Turbo rate before picking the key.
+- **Performance** · Set the polling rate, four- or eight-way D-pad, opposite direction priority on V4, and vibration intensity on models with motors. The original V3 supports 250 and 1,000 Hz. The high-speed models have options up to 8,000 Hz. A global polling change can affect all profiles.
+- **Thumbsticks** · Set dead zones, double dead zone prevention, clutch sensitivity and circularity.
+- **Triggers** · Choose analog travel limits or digital actuation and Rapid Trigger where supported.
+- **Calibrate** · Measure a stick or, on V4, a trigger. Leave the input at rest until prompted. Trace full circles or press and release the unlocked trigger several times. **Save calibration** affects the selected input across profiles. **Restore original** is available before leaving the measurement screen.
+- **Lighting** · The original wired V3 Pro in PC mode exposes a configurable status light.
 
-## Try one change first on the V3 Pro
+## Connection coverage
 
-1. Under **Active profile**, choose a spare slot and select **Use profile**. This switches the controller's active onboard settings. Emerald leaves the other slots alone.
-2. In **Customize**, hover over M3 to locate it. Select it, choose **Controller** and pick Y. You can also choose a keyboard key, return to Default or disable an assignment. M1 and M2 are the extra bumpers. M3 through M6 are the rear paddles.
-3. Select **Apply changes**. A check mark means Emerald read the saved values back. Verify the button in a controller tester or game, reopen Emerald, then restore the original assignment. Some bumper and trigger destination labels still need physical confirmation.
-4. If the controller reports an error, open **Check controller** for details. Reload before retrying. Some changes may already have reached the controller. Unavailable fields stay locked.
+| Controller | Editable PC IDs |
+| --- | --- |
+| V4 Tournament Edition | 0A7C, 0A7D |
+| V4 Pro | 0A74, 0A75 wired and 0A78, 0A79 via receiver |
+| V3 Pro 8K PC | 0A57 wired and 0A59 via receiver |
+| V3 Tournament Edition 8K PC | 0A5A |
+| V3 Pro for Xbox | 0A4C wired |
+| V3 Tournament Edition | 0A45 |
 
-## Tune the controller
+Windows must expose the matching configuration report. Xbox connections may need a cable and PC mode. The original Wolverine, Ultimate, V2 and V2 Chroma remain visual previews. Settings vary by firmware. Emerald does not install drivers or write settings on discovery.
 
-**Performance** includes 250 and 1,000 Hz polling when available, four- or eight-way D-pad input and separate stick dead zones. Lower dead zones register smaller movements. Select **Trigger range** to set when each analog trigger starts registering and when it reaches full input. The polling rate can affect every profile on firmware with a global rate.
+**Try it offline** · Run `Emerald.exe --demo-wolverine --device=0a7c --customize`. Changes stay in temporary slots. The demo never opens a controller.
 
-**Vibration** uses a short Windows motor test. To save an intensity, select **Link vibration to profile**. Note your original vibration settings. Use Razer's controller app to set all vibration levels on that same profile to 0%, save and close the app, then take the first reading in Emerald. Repeat at 100%. Emerald only enables saving for channels that followed both readings. This check may fail on some firmware. Restore your preferred levels afterward, even if you cancel. Emerald cannot undo changes you made in another app.
+**Feedback** · Include the model, connection, USB ID, firmware, setting and result. Omit serial numbers and device paths.
 
-**Lighting** previews the status light, including brightness, custom solid colors, spectrum cycling, wave, breathing, reactive and off. Try a solid color first. Firmware support and readback for animated effects still need verification. The animation in Emerald illustrates the selected effect.
+## Protocol references
 
-## Send feedback
-
-Include the model, USB ID, firmware version if known, profile slot, the setting you tried and what actually happened. A screenshot of the details helps. Omit serial numbers, device paths and personal information.
-
-## References
-
-The [Razer guide](https://dl.razerzone.com/master-guides/WolverineV3Pro/RazerWolverineV3Pro-en.pdf) covers physical controls and setup. Emerald uses native Windows HID feature reports. Packet layouts were checked against the [wv3c protocol notes](https://github.com/pascalfilippi/wv3c/blob/d74b12af3fe5b67ffa223b0cde4e2588d09be787/docs/protocol.md) and [USB examples](https://github.com/pascalfilippi/wv3c/tree/d74b12af3fe5b67ffa223b0cde4e2588d09be787/docs/captures). The function of command 0C/06 is undocumented, which is why vibration writes require reference readings.
+Emerald uses Windows HID directly. The [V4 Tournament Edition](https://apps.razer.com/synapse/products/2684/mw/main.35aed041f572227bf5d5.js) and [V4 Pro](https://apps.razer.com/synapse/products/2676/mw/main.feb69c7064d2cfa9794d.js) definitions distinguish their wired and receiver IDs. See [wolverine-ctl hardware notes](https://github.com/ShawnMcCool/wolverine-ctl/blob/main/SOURCES.md) and [hyprdeck-razer](https://github.com/mikkeyboi/hyprdeck-razer/blob/main/docs/controller-linux-support.md) for the newer reports, pacing, button codes and polling periods. The original wired V3 protocol is documented by [wv3c](https://github.com/pascalfilippi/wv3c/blob/d74b12af3fe5b67ffa223b0cde4e2588d09be787/docs/protocol.md).

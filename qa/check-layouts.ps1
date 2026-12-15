@@ -24,7 +24,7 @@ $pages = [ordered]@{
     WolverineKeyList = '--demo-wolverine --customize --controller-edited --controller-menu=3'
     WolverineTriggers = '--demo-wolverine --controller-triggers'
     WolverineChanges = '--demo-wolverine --customize --controller-edited'
-    WolverineLink = '--demo-wolverine --controller-link'
+    WolverineShare = '--product-fixture --device=0a7c --customize --controller-menu=7'
     WolverineCustomize = '--product-fixture --device=0a4c --customize --preview-phase=1'
     WolverineLighting = '--product-fixture --device=0a4c --lighting --preview-phase=1'
     Wolverine2D = '--product-fixture --device=0a4c --customize --flat-preview'
@@ -133,7 +133,11 @@ $pages = [ordered]@{
     FlatFirefly = '--product-fixture --device=0c04 --flat-preview'
     FlatExtended = '--product-fixture --device=0c02 --flat-preview'
     Keys = '--device=0228 --customize'
-    Painter = '--device=0228 --key-painter'
+    WolverineV4 = '--product-fixture --device=0a7c --customize --preview-phase=1'
+    WolverineMode = '--product-fixture --device=0a7a --preview-phase=1'
+    WolverineSticks = '--product-fixture --device=0a7d --controller-sticks'
+    WolverineCalibration = '--product-fixture --device=0a7d --controller-calibrate'
+    WolverinePC = '--product-fixture --device=0a7d'
     Wave = '--device=0228 --lighting --preview-wave=0228'
 }
 Add-Type -AssemblyName System.Drawing

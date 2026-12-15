@@ -4,13 +4,13 @@
 
 Adjust sensitivity, map buttons, layer lighting effects and switch your whole desk between profiles. Emerald runs as one portable executable and keeps your settings on your PC.
 
-[Download v0.4.1 for Windows x64](https://github.com/oshoubber/Emerald/releases/tag/v0.4.1) · [Check your device](docs/lighting-compatibility.md) · [Browse all 46 previews](docs/gallery/README.md)
+[Download v0.4.2 for Windows x64](https://github.com/oshoubber/Emerald/releases/tag/v0.4.2) · [Check your device](docs/lighting-compatibility.md) · [Browse all 46 previews](docs/gallery/README.md)
 
 ![Emerald showing a Basilisk V3 Pro in Customize with the wheel click highlighted on the 3D button map](docs/devices.png)
 
-**New in v0.4.1** · Improved Wolverine V4 detection, in-game macro recording and smoother sliders. On v0.4.0, open **Settings → About Emerald → Check for updates** to get the [signed update](docs/updates.md). On v0.3.1 or earlier, download the executable manually once.
+**New in v0.4.2** · Edit compatible Wolverine controllers in PC mode. Per-key lighting now lives in Studio. On v0.4.0 or later, use **Settings → About Emerald → Check for updates** to get the [signed update](docs/updates.md).
 
-Try [Wolverine V3 Pro controls](docs/wolverine.md) with the interactive 3D model. The wired Xbox model has experimental support for onboard profiles, assignments, tuning and lighting. [Other Wolverines](docs/gallery/README.md#controllers) have a visual button map.
+**[Wolverine setup](docs/wolverine.md)** · On the V4 Tournament Edition, hold **Function + Menu** and press **A** for PC mode. Use **Customize** to assign paddles or **Performance** to tune sticks and triggers. These controls are experimental and need testing on physical devices.
 
 ## 🧭 Inside the app
 
@@ -27,12 +27,12 @@ Try [Wolverine V3 Pro controls](docs/wolverine.md) with the interactive 3D model
 
 [Look up your exact model and connection](docs/lighting-compatibility.md). A cable and a wireless receiver can expose different controls for the same device.
 
-| Coverage across 294 catalog product IDs | What Emerald implements |
+| Coverage across 302 catalog product IDs | What Emerald implements |
 | --- | --- |
 | **73 with lighting** | Effects and brightness on compatible connections. Some devices also have dedicated controls. |
 | **7 with experimental mouse controls** | DPI, polling rate and sleep settings on selected Viper and DeathAdder connections. |
-| **1 experimental controller** | Wolverine V3 Pro for Xbox over USB in PC mode. Physical testing is pending. |
-| **213 with previews only** | A device preview and connection information. These IDs have no editable hardware settings yet. |
+| **11 experimental controller connections** | Selected Wolverine V3 and V4 models in PC mode. Available controls depend on the firmware and connection. |
+| **211 with previews or mode guidance** | A device preview and connection information. These IDs have no editable hardware settings yet. |
 
 The Seiren V3 Chroma has a dedicated microphone and lighting implementation outside this catalog. These counts describe the code, and physical testing covers the seven models below.
 

@@ -369,7 +369,7 @@ impl App {
             _ => None,
         };
         let limits = ctx.screen_rect().shrink(12.).intersect(self.choice_bounds);
-        let Some((rect, viewport)) = choice_layout(anchor, limits, count, assignment.is_some())
+        let Some((rect, mut viewport)) = choice_layout(anchor, limits, count, assignment.is_some())
         else {
             self.closing = true;
             return;
@@ -413,6 +413,24 @@ impl App {
                         *selected = next;
                         ctx.request_repaint();
                     }
+                }
+                if assignment == Some(true)
+                    && viewport.height() >= 2. * row_height
+                    && let Some(panel) = self
+                        .drafts
+                        .get_mut(&d.key)
+                        .and_then(|s| s.controller.as_mut())
+                {
+                    panel.keyboard_tools(
+                        u,
+                        at(
+                            rect.left() + 9.,
+                            viewport.top(),
+                            width - 18.,
+                            row_height - 6.,
+                        ),
+                    );
+                    viewport.min.y += row_height;
                 }
                 // The scroll area normally expands its paint clip for widget
                 // shadows. Give it a hard inset boundary for both paint and hits.
@@ -903,7 +921,7 @@ impl App {
                 if let Some(controller) = s.controller.as_mut() {
                     controller.color(color);
                 } else {
-                    devices::choose_ink(s, self.tab == Tab::Keys, s.light(d).0, color);
+                    devices::choose_ink(s, s.light(d).0, color);
                 }
                 self.closing = true;
             } else {

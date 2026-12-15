@@ -761,6 +761,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn studio_imports_saved_per_key_colors_without_a_separate_keyboard_tab() {
+        let keys = &demo_devices()[0];
+        let colors: Vec<_> = (0..keys.led_count()).map(|i| [i as u8, 128, 211]).collect();
+        let mut draft = Draft::default();
+        draft.edit(Change::Keys(colors.clone()));
+        let scene = seed(keys, Some(&draft), false);
+        assert_eq!(scene.leds.len(), 132);
+        assert!(
+            scene
+                .leds
+                .iter()
+                .zip(colors)
+                .all(|(led, rgb)| led.effect == Effect::Static && led.color == rgb)
+        );
+    }
+
+    #[test]
     fn focus_opens_on_the_requested_device_and_respects_desk_until_reentry() {
         let devices = demo_devices();
         let mut ed = Editor::default();

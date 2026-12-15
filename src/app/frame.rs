@@ -128,7 +128,7 @@ impl eframe::App for App {
         self.reduced = self.sys_reduce;
         let symbol = !self.settings
             && self.page == Page::Devices
-            && !matches!(self.tab, Tab::Keys | Tab::Customize)
+            && self.tab != Tab::Customize
             && !self.device.is_empty();
         // Short, opt-in draw test. No synthetic user input or persistent setting.
         static TEST: std::sync::OnceLock<u8> = std::sync::OnceLock::new();

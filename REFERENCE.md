@@ -160,7 +160,7 @@ Choose **2D** or **3D** below a device preview. Emerald remembers one choice for
 
 Previews use a shared model for each family. For example, the BlackWidow V4 Pro has a macro column and dial, while smaller keyboards omit the number pad. Headset ear cups, microphone bodies and mouse shapes vary by family. Emerald uses the catalog identity and, for unfamiliar devices, the USB product name when available. Unidentified hardware gets a neutral module. A device icon remains available if the graphics driver cannot render a preview.
 
-For a recognized Wolverine, switch between **Front** and **Rear**. Hover over a control in the model or button map to locate it. The [wired Wolverine V3 Pro in PC mode](docs/wolverine.md) also has experimental onboard settings. Run `Emerald.exe --demo-wolverine` to try all three tabs with four simulated profiles. Changes last only for the demo session.
+For a recognized Wolverine, switch between **Front** and **Rear**. Hover over a control in the model or button map to locate it. Selected [V3 and V4 PC connections](docs/wolverine.md) include experimental onboard controls. Run `Emerald.exe --demo-wolverine --device=0a7c --customize` for the V4 Tournament Edition or `Emerald.exe --demo-wolverine` for the V3 Pro. Changes last only for the demo session.
 
 These illustrations do not determine hardware support. Button assignments, Studio zones and settings still use the device's own capabilities. A connected headset may have a preview with no editable controls.
 

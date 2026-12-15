@@ -62,6 +62,12 @@ impl App {
                 );
                 row(u, "USB ID", Some(format!("1532:{:04X}", d.pid)));
                 if let Some(editor) = draft.controller.as_deref() {
+                    if gamepad::pad::v4(d.pid) {
+                        section(u, "Controller modes");
+                        row(u, "PC · XInput", Some("Function + Menu + A".into()));
+                        row(u, "PC · HID", Some("Function + Menu + Y".into()));
+                        row(u, "Xbox", Some("Function + Menu + X".into()));
+                    }
                     section(
                         u,
                         if editor.simulated() {
@@ -72,6 +78,23 @@ impl App {
                     );
                     if let Some(profile) = editor.profile.as_ref() {
                         let v = profile.values;
+                        if let Some([a, b, c]) = profile.firmware {
+                            row(u, "Firmware", Some(format!("{a}.{b}.{c}")));
+                        }
+                        if let Some(charging) = profile.charging {
+                            row(
+                                u,
+                                "Charging",
+                                Some(if charging { "Yes" } else { "No" }.into()),
+                            );
+                        }
+                        if let Some(o) = v.socd {
+                            row(
+                                u,
+                                "Opposite directions",
+                                Some(gamepad::pad::SOCD[o as usize].into()),
+                            );
+                        }
                         row(
                             u,
                             "Profile",
@@ -80,13 +103,8 @@ impl App {
                         row(
                             u,
                             "Polling rate",
-                            v.interval.map(|ms| {
-                                if ms == 1 {
-                                    "1,000 Hz".into()
-                                } else {
-                                    "250 Hz".into()
-                                }
-                            }),
+                            v.interval
+                                .map(|rate| gamepad::pad::rate_label(d.pid, rate).into()),
                         );
                         row(
                             u,
@@ -98,9 +116,25 @@ impl App {
                             row(
                                 u,
                                 &format!("{side} dead zone"),
+                                v.zones[i].map(|v| format!("{}%", v[1])),
+                            );
+                            row(
+                                u,
+                                &format!("{side} clutch"),
                                 v.sticks[i].map(|v| format!("{v}%")),
                             );
-                            if let Some([min, max]) = v.ranges[i] {
+                            if v.digital[i] == Some(true)
+                                && let Some([value, rapid]) = v.points[i]
+                            {
+                                row(
+                                    u,
+                                    &format!("{side} trigger"),
+                                    Some(format!(
+                                        "Digital · {value}%{}",
+                                        if rapid > 0 { " · Rapid" } else { "" }
+                                    )),
+                                );
+                            } else if let Some([min, max]) = v.ranges[i] {
                                 row(
                                     u,
                                     &format!("{side} trigger"),
@@ -108,15 +142,17 @@ impl App {
                                 );
                             }
                         }
-                        if let Some(v) = v.vibration {
+                        if let Some(v) = v.haptics[0] {
                             row(u, "Vibration", Some(format!("{v}%")));
                         }
-                        row(u, "Status light", v.led.map(|led| led.name().into()));
-                        row(
-                            u,
-                            "Brightness",
-                            v.brightness.map(|v| format!("{}%", percent(v))),
-                        );
+                        if gamepad::pad::lighting(d.pid) {
+                            row(u, "Status light", v.led.map(|led| led.name().into()));
+                            row(
+                                u,
+                                "Brightness",
+                                v.brightness.map(|v| format!("{}%", percent(v))),
+                            );
+                        }
                         section(u, "Button assignments");
                         for (key, value) in gamepad::SOURCES.into_iter().zip(v.buttons) {
                             row(u, key.label(), value.map(gamepad::assignment_text));
@@ -262,11 +298,6 @@ impl App {
                     v.audio.note.as_str(),
                     v.note.as_str(),
                     d.note.as_str(),
-                    if d.pid == 0x0228 {
-                        "Key painter uses the US ANSI layout and replaces the whole lighting map."
-                    } else {
-                        ""
-                    },
                     "Synapse can override settings or interrupt readings.",
                 ] {
                     if !note.is_empty() {

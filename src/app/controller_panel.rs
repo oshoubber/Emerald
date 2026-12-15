@@ -1,5 +1,5 @@
 use super::*;
-use gamepad::{Editor, Link, Menu, Request, SOURCES};
+use gamepad::{Editor, Menu, Request, SOURCES, pad};
 
 fn band(layout: &Layout, top: f32, height: f32) -> Rect {
     let r = layout.row(top);
@@ -7,11 +7,11 @@ fn band(layout: &Layout, top: f32, height: f32) -> Rect {
 }
 fn assignment_row(l: &Layout, i: usize) -> Rect {
     let top = if i < 2 {
-        188. + 49. * i as f32
+        187. + 44. * i as f32
     } else {
-        331. + 49. * (i - 2) as f32
+        311. + 44. * (i - 2) as f32
     };
-    band(l, top, 42.)
+    band(l, top, 39.)
 }
 fn missing(p: &Painter, r: Rect, name: &str, s: f32) {
     divider(p, r);
@@ -66,8 +66,13 @@ impl App {
         let end = base.right();
         let top = r.top();
         let y = |i: f32| top + h * i;
-        let status = if e.simulated() {
+        let needs_mode = gamepad::mode_help(d.pid) && e.profile.is_none() && !e.busy();
+        let status = if needs_mode {
+            "Controller setup"
+        } else if e.simulated() {
             "Simulation  ·  Changes stay here"
+        } else if pad::wireless(d.pid) {
+            "Onboard profiles  ·  Wireless"
         } else {
             "Onboard profiles  ·  USB"
         };
@@ -83,7 +88,7 @@ impl App {
         );
         let footer = at(r.left(), r.bottom() + 10. * h, r.width(), 39. * h);
         let busy = e.busy();
-        let error = e.error.clone();
+        let error = if needs_mode { None } else { e.error.clone() };
         if let Some(err) = error {
             let width = if e.reload_needed {
                 footer.width() - 124. * s
@@ -170,7 +175,7 @@ impl App {
             );
         } else if let Some(current) = e.profile.as_ref() {
             let switch = current.slot != e.desired;
-            if (e.dirty() || switch) && matches!(e.link, Link::Closed) {
+            if e.dirty() || switch {
                 let a = at(
                     footer.right() - 174. * s,
                     footer.top(),
@@ -199,7 +204,7 @@ impl App {
                         Request::Apply {
                             slot: current.slot,
                             before: current.values,
-                            after: e.edit,
+                            after: Box::new(e.edit),
                         }
                     };
                     e.start(d, u.ctx(), req);
@@ -226,6 +231,35 @@ impl App {
             let mid = r.center();
             if busy {
                 centered(&p, mid, "Loading profiles…", 16. * s, MUTED);
+            } else if pad::v4(d.pid) || needs_mode {
+                let line = |offset: f32, text: &str, size: f32, color: C| {
+                    centered(&p, mid + vec2(0., offset * h), text, size * s, color)
+                };
+                glyph(&p, mid - vec2(0., 97. * h), 0xe7fc, 32. * s, ACC);
+                if pad::pc_mode(d.pid) {
+                    line(-49., "Check the PC connection", 20., WHITE);
+                    line(
+                        -14.,
+                        "Wake the controller and close other controller apps.",
+                        13.,
+                        MUTED,
+                    );
+                    line(18., "Select Reload to try again.", 14., MINT);
+                } else {
+                    line(-45., "Switch to PC mode", 21., WHITE);
+                    line(-9., "Hold Function and Menu, then press A.", 15., WHITE);
+                    line(
+                        25.,
+                        if pad::v4(d.pid) {
+                            "Use Y instead for HID mode."
+                        } else {
+                            "Connect the controller by USB cable."
+                        },
+                        14.,
+                        ICE,
+                    );
+                    line(70., "Emerald will reconnect automatically.", 13., MUTED);
+                }
             } else {
                 centered(
                     &p,
@@ -245,9 +279,13 @@ impl App {
             return;
         };
         let slot = profile.slot;
-        if !matches!(e.link, Link::Closed) {
-            self.link_vibration(u, l, e, d, slot);
-            return;
+        if let Some(axis) = e.calibrating {
+            if self.tab == Tab::Mouse || busy {
+                self.calibration_panel(u, l, d, e, axis);
+                return;
+            }
+            e.calibrating = None;
+            e.measured = None;
         }
         let profile_row = band(l, 87., 60.);
         // There can be a fractional row behind either edge of the floating
@@ -344,6 +382,7 @@ impl App {
         }
         if self.tab != Tab::Mouse {
             e.triggers = false;
+            e.sticks = false;
         }
         match self.tab {
             Tab::Customize => self.controller_assignments(u, l, d, e, covered),
@@ -355,8 +394,8 @@ impl App {
     fn controller_performance(&mut self, u: &mut Ui, l: &Layout, d: &Device, e: &mut Editor) {
         let p = u.painter();
         let s = l.scale;
-        if e.triggers {
-            self.trigger_ranges(u, l, e);
+        if e.triggers || e.sticks {
+            self.controller_tuning(u, l, d, e);
             return;
         }
         let r = band(l, 147., 60.);
@@ -365,19 +404,19 @@ impl App {
                 u,
                 r,
                 "controller rate",
-                "Wired polling rate",
-                if delay == 1 { "1,000 Hz" } else { "250 Hz" },
+                "Polling rate",
+                pad::rate_label(d.pid, delay),
                 0xe9d9,
                 s,
             );
             if a.clicked() {
                 self.open(
-                    Overlay::Choices(ChoiceMenu::Gamepad(Menu::Polling), d.clone(), a.id),
+                    Overlay::Choices(ChoiceMenu::Gamepad(Menu::Polling(d.pid)), d.clone(), a.id),
                     u.ctx(),
                 )
             }
         } else {
-            missing(p, r, "Wired polling rate", s)
+            missing(p, r, "Polling rate", s)
         }
         let r = band(l, 207., 66.);
         if let Some(four) = &mut e.edit.four_way {
@@ -406,155 +445,139 @@ impl App {
         } else {
             missing(p, r, "D-pad", s)
         }
-        let row = band(l, 273., 142.);
-        divider(p, row);
-        let y = row.top() + 26. * l.height;
-        title(p, r.left() + 5. * s, y, "Stick dead zones", 16. * s, WHITE);
-        right(
-            p,
-            r.right() - 4. * s,
-            y,
-            "Lower is more sensitive",
-            12. * s,
-            MUTED,
-        );
-        let gap = 25. * s;
-        let width = (r.width() - gap - 10. * s) * 0.5;
-        for (i, label_text) in ["Left stick", "Right stick"].into_iter().enumerate() {
-            let area = at(
-                r.left() + 5. * s + i as f32 * (width + gap),
-                row.top() + 48. * l.height,
-                width,
-                75. * l.height,
-            );
-            if let Some(v) = &mut e.edit.sticks[i] {
-                percent(u, area, label_text, v, s);
-            } else {
-                missing(p, area, label_text, s)
-            }
-        }
-        let r = band(l, 415., 120.);
-        divider(p, r);
-        let linked = e.edit.vibration.is_some();
-        let level = e.edit.vibration.as_mut().unwrap_or(&mut e.strength);
-        let area = band(l, 430., 80.);
-        percent(
-            u,
-            at(
-                area.left() + 5. * s,
-                area.top(),
-                area.width() - 108. * s,
-                area.height(),
-            ),
-            if linked {
-                "Vibration"
-            } else {
-                "Test intensity"
-            },
-            level,
-            s,
-        );
-        let test = at(
-            r.right() - 83. * s,
-            area.center().y - 17. * s,
-            83. * s,
-            34. * s,
-        );
-        if action(u, test, "Test", false, *level != 0) {
-            let intensity = *level;
-            e.start(d, u.ctx(), Request::Pulse(intensity));
-        }
-        if let Some(start) = e.pulse_start {
-            let t = start.elapsed().as_secs_f32();
-            if t < 0.4 && !self.reduced {
-                glow(
-                    p,
-                    test.center(),
-                    test.width() * (0.7 + t),
-                    test.height() * 0.85,
-                    ACC.gamma_multiply(0.35 * (1. - t / 0.4)),
-                );
-                u.ctx().request_repaint();
-            }
-        }
-        let lower = band(l, 507., 31.);
-        if e.edit.ranges.iter().any(Option::is_some) {
-            let button = at(
-                lower.right() - 133. * s,
-                lower.top(),
-                133. * s,
-                lower.height(),
-            );
-            let (a, h, _) = hit(u, button, "trigger settings", "Trigger range");
-            let ink = mix(ICE, MINT, h);
-            right(
-                p,
-                button.right() - 21. * s,
-                button.center().y,
-                "Trigger range",
-                13. * s,
-                ink,
-            );
-            glyph(
-                p,
-                button.right_center() - vec2(8. * s, 0.),
-                0xe76c,
-                11. * s,
-                ink,
-            );
-            if a.clicked() {
-                e.triggers = true;
-                e.show_back = true;
-            }
-        }
-        if !linked {
-            let (a, h, _) = hit(
+        let mut top = 273.;
+        if let Some(choice) = e.edit.socd {
+            let a = settings_row(
                 u,
-                at(lower.left(), lower.top(), 190. * s, lower.height()),
-                "link vibration",
-                "Link vibration to profile",
-            );
-            title(
-                p,
-                lower.left() + 5. * s,
-                lower.center().y,
-                "Link vibration to profile",
-                13. * s,
-                mix(ICE, MINT, h),
-            );
-            glyph(
-                p,
-                lower.left_center() + vec2(174. * s, 0.),
-                0xe76c,
-                11. * s,
-                ICE,
+                band(l, top, 62.),
+                "socd",
+                "Opposite directions",
+                pad::SOCD[choice as usize],
+                0xe8ab,
+                s,
             );
             if a.clicked() {
-                if e.dirty() {
-                    e.error = Some("Apply or cancel your edits before linking vibration.".into())
-                } else {
-                    e.error = None;
-                    e.link = Link::Low;
-                }
+                self.open(
+                    Overlay::Choices(ChoiceMenu::Gamepad(Menu::Opposites), d.clone(), a.id),
+                    u.ctx(),
+                );
             }
-        } else if e.simulated() {
-            label(
-                p,
-                lower.left() + 5. * s,
-                lower.center().y,
-                "Simulated · Motors off",
-                12. * s,
-                MUTED,
-            );
+            top += 62.;
+        }
+        let controls = band(l, top, 74.);
+        divider(p, controls);
+        let has_triggers = e.edit.digital.iter().any(Option::is_some);
+        let width = if has_triggers {
+            (controls.width() - 12. * s) * 0.5
+        } else {
+            controls.width()
+        };
+        let item = |x| {
+            at(
+                x,
+                controls.center().y - 19. * l.height,
+                width,
+                38. * l.height,
+            )
+        };
+        if action(
+            u,
+            item(controls.left()),
+            "Thumbsticks",
+            false,
+            e.edit.zones.iter().any(Option::is_some)
+                || e.edit.sticks.iter().any(Option::is_some)
+                || e.edit.circular.iter().any(Option::is_some),
+        ) {
+            e.sticks = true;
+        }
+        if has_triggers && action(u, item(controls.right() - width), "Triggers", false, true) {
+            e.triggers = true;
+            e.show_back = true;
+        }
+        if pad::motors(d.pid) {
+            let region = band(l, top + 74., 110.);
+            divider(p, region);
+            if let Some(value) = e.edit.haptics.iter().flatten().next().copied() {
+                const LEVELS: [u8; 7] = [0, 17, 33, 50, 67, 83, 100];
+                let y = region.top() + 32. * l.height;
+                let end = region.right() - 104. * s;
+                title(p, region.left() + 6. * s, y, "Vibration", 15. * s, WHITE);
+                let mixed = e.edit.haptics.iter().flatten().any(|v| *v != value);
+                let text = if mixed {
+                    "Mixed".into()
+                } else {
+                    format!("{value}%")
+                };
+                right(p, end, y, &text, 15. * s, ICE);
+                let mut level = LEVELS.iter().position(|v| *v >= value).unwrap_or(6) as u16;
+                if slider(
+                    u,
+                    at(
+                        region.left() + 6. * s,
+                        y + 13. * l.height,
+                        end - region.left() - 6. * s,
+                        35. * l.height,
+                    ),
+                    "Vibration",
+                    &mut level,
+                    0..=6,
+                    1,
+                ) {
+                    for v in e.edit.haptics.iter_mut().flatten() {
+                        *v = LEVELS[usize::from(level)];
+                    }
+                }
+                let test = Rect::from_center_size(
+                    region.right_center() - vec2(41. * s, 0.),
+                    vec2(82. * s, 36. * l.height),
+                );
+                if action(u, test, "Test", false, value > 0 && !e.simulated()) {
+                    e.start(d, u.ctx(), Request::Pulse(value));
+                }
+                if let Some(start) = e.pulse_start {
+                    let t = start.elapsed().as_secs_f32();
+                    if t < 0.4 && !self.reduced {
+                        glow(
+                            p,
+                            test.center(),
+                            test.width() * (0.7 + t),
+                            test.height() * 0.85,
+                            ACC.gamma_multiply(0.35 * (1. - t / 0.4)),
+                        );
+                        u.ctx().request_repaint();
+                    }
+                }
+            } else {
+                missing(p, region, "Vibration", s);
+            }
         }
     }
 
-    fn trigger_ranges(&self, u: &mut Ui, l: &Layout, e: &mut Editor) {
+    fn controller_tuning(&mut self, u: &mut Ui, l: &Layout, d: &Device, e: &mut Editor) {
         let s = l.scale;
         let p = &u.painter().clone();
-        let nav = band(l, 147., 62.);
+        let nav = band(l, 147., 55.);
         divider(p, nav);
-        let (back, h, _) = hit(u, nav, "back to performance", "Back to performance");
+        let mut back_area = nav;
+        if e.sticks || pad::v4(d.pid) {
+            let button = Rect::from_center_size(
+                nav.right_center() - vec2(53. * s, 0.),
+                vec2(106. * s, 34. * l.height),
+            );
+            back_area.max.x = button.left() - 4.;
+            if action(u, button, "Calibrate", false, !e.dirty() && !e.simulated()) {
+                e.calibrating = Some(if e.sticks {
+                    pad::calibration::Axis::LeftStick
+                } else {
+                    pad::calibration::Axis::LeftTrigger
+                });
+                e.measured = None;
+                e.error = None;
+                e.confirmed = None;
+            }
+        }
+        let (back, h, _) = hit(u, back_area, "back to performance", "Back to performance");
         let ink = mix(ICE, MINT, h);
         glyph(
             p,
@@ -567,12 +590,98 @@ impl App {
             p,
             nav.left() + 30. * s,
             nav.center().y,
-            "Trigger range",
+            if e.triggers {
+                "Triggers"
+            } else {
+                "Thumbsticks"
+            },
             16. * s,
             ink,
         );
         if back.clicked() {
             e.triggers = false;
+            e.sticks = false;
+            return;
+        }
+        let cell = |r: Rect, i: usize| {
+            let gap = 24. * s;
+            let w = (r.width() - gap - 10. * s) * 0.5;
+            at(
+                r.left() + 5. * s + i as f32 * (w + gap),
+                r.top(),
+                w,
+                r.height(),
+            )
+        };
+        if e.sticks {
+            for (i, side) in ["Left", "Right"].iter().enumerate() {
+                let area = cell(band(l, 209., 81.), i);
+                let name = format!("{side} dead zone");
+                if let Some(v) = &mut e.edit.zones[i] {
+                    percent(u, area, &name, &mut v[1], s);
+                } else {
+                    missing(p, area, &name, s);
+                }
+                let area = cell(band(l, 299., 81.), i);
+                let name = format!("{side} clutch");
+                if let Some(v) = &mut e.edit.sticks[i] {
+                    percent(u, area, &name, v, s);
+                } else {
+                    missing(p, area, &name, s);
+                }
+            }
+            let r = band(l, 391., 63.);
+            if let Some(value) = e.edit.zones.iter().flatten().next().map(|z| z[6] == 1) {
+                divider(p, r);
+                title(
+                    p,
+                    r.left() + 6. * s,
+                    r.center().y,
+                    "Prevent double dead zones",
+                    15. * s,
+                    WHITE,
+                );
+                if toggle(
+                    u,
+                    Rect::from_center_size(r.right_center() - vec2(29., 0.), vec2(53., 34.)),
+                    "Prevent double dead zones",
+                    value,
+                ) {
+                    for zone in e.edit.zones.iter_mut().flatten() {
+                        zone[6] = u8::from(!value);
+                    }
+                }
+            }
+            let r = band(l, 454., 66.);
+            if let Some(mode) = e.edit.circular.iter().flatten().next().copied() {
+                divider(p, r);
+                title(
+                    p,
+                    r.left() + 6. * s,
+                    r.center().y,
+                    "Stick shape",
+                    15. * s,
+                    WHITE,
+                );
+                let rect = Rect::from_center_size(
+                    r.right_center() - vec2(109. * s, 0.),
+                    vec2(218. * s, 37. * l.height),
+                );
+                if let Some(v) = mouse_customize::layer_buttons(
+                    self,
+                    u,
+                    rect,
+                    "Circularity",
+                    ["Standard", "Circular"],
+                    mode,
+                    s,
+                ) {
+                    for c in e.edit.circular.iter_mut().flatten() {
+                        *c = v;
+                    }
+                }
+            }
+            return;
         }
         for (i, key) in [
             crate::graphics::controller::Control::Lt,
@@ -581,13 +690,14 @@ impl App {
         .into_iter()
         .enumerate()
         {
-            let row = band(l, 209. + 133. * i as f32, 133.);
+            let top = 202. + i as f32 * 162.;
+            let row = band(l, top, 157.);
             let label = if i == 0 {
                 "Left trigger"
             } else {
                 "Right trigger"
             };
-            let Some(bounds) = &mut e.edit.ranges[i] else {
+            let Some(digital) = e.edit.digital[i] else {
                 missing(p, row, label, s);
                 continue;
             };
@@ -597,103 +707,246 @@ impl App {
                 e.row_hover = Some(key);
             }
             let lit = anim(u, u.id().with(("travel", i)), hover || e.hover == Some(key));
+            let head = band(l, top, 65.);
             title(
                 p,
                 row.left() + 5. * s,
-                row.top() + 24. * l.height,
+                head.center().y,
                 label,
                 15. * s,
                 mix(WHITE, MINT, lit),
             );
-            let gap = 25. * s;
-            let w = (row.width() - gap - 10. * s) * 0.5;
-            let cell = |side: f32| {
-                at(
-                    row.left() + 5. * s + side * (w + gap),
-                    row.top() + 39. * l.height,
-                    w,
-                    76. * l.height,
-                )
-            };
-            u.scope_builder(UiBuilder::new().id_salt(("travel", i)).max_rect(row), |u| {
-                percent(u, cell(0.), "Start", &mut bounds[0], s);
-                bounds[0] = bounds[0].min(bounds[1] - 1);
-                percent(u, cell(1.), "End", &mut bounds[1], s);
-                bounds[1] = bounds[1].max(bounds[0] + 1);
-            });
+            let both = e.edit.ranges[i].is_some() && e.edit.points[i].is_some();
+            if both {
+                let rect = Rect::from_center_size(
+                    head.right_center() - vec2(100. * s, 0.),
+                    vec2(200. * s, 36. * l.height),
+                );
+                if let Some(mode) = mouse_customize::layer_buttons(
+                    self,
+                    u,
+                    rect,
+                    label,
+                    ["Analog", "Digital"],
+                    digital,
+                    s,
+                ) {
+                    e.edit.digital[i] = Some(mode);
+                    let old = e.profile.as_ref().unwrap().values;
+                    if mode {
+                        e.edit.ranges[i] = old.ranges[i];
+                    } else {
+                        e.edit.points[i] = old.points[i];
+                    }
+                }
+            } else {
+                right(
+                    p,
+                    head.right() - 6. * s,
+                    head.center().y,
+                    if digital { "Digital" } else { "Analog" },
+                    14. * s,
+                    ICE,
+                );
+            }
+            let controls = band(l, top + 65., 75.);
+            u.scope_builder(
+                UiBuilder::new().id_salt(("travel", i)).max_rect(controls),
+                |u| {
+                    if digital && let Some(points) = &mut e.edit.points[i] {
+                        percent(u, cell(controls, 0), "Actuation", &mut points[0], s);
+                        let r = cell(controls, 1);
+                        title(p, r.left(), r.center().y, "Rapid trigger", 14. * s, WHITE);
+                        if toggle(
+                            u,
+                            Rect::from_center_size(
+                                r.right_center() - vec2(24., 0.),
+                                vec2(48., 32.),
+                            ),
+                            "Rapid trigger",
+                            points[1] > 0,
+                        ) {
+                            points[1] ^= 1;
+                        }
+                    } else if !digital && let Some(bounds) = &mut e.edit.ranges[i] {
+                        percent(u, cell(controls, 0), "Start", &mut bounds[0], s);
+                        bounds[0] = bounds[0].min(bounds[1] - 1);
+                        percent(u, cell(controls, 1), "End", &mut bounds[1], s);
+                        bounds[1] = bounds[1].max(bounds[0] + 1);
+                    } else {
+                        missing(p, controls, "Actuation", s);
+                    }
+                },
+            );
         }
-        let hint = band(l, 475., 60.);
-        divider(p, hint);
-        label(
-            p,
-            hint.left() + 5. * s,
-            hint.center().y,
-            "Start registers a press. End gives full input.",
-            13. * s,
-            MUTED,
-        );
     }
 
-    fn link_vibration(&mut self, u: &Ui, l: &Layout, e: &mut Editor, d: &Device, slot: u8) {
-        let s = l.scale;
+    fn calibration_panel(
+        &mut self,
+        u: &Ui,
+        l: &Layout,
+        d: &Device,
+        e: &mut Editor,
+        axis: pad::calibration::Axis,
+    ) {
+        use pad::calibration::Axis;
         let p = u.painter();
-        let low = matches!(e.link, Link::Low);
-        let r = band(l, 95., 411.);
-        divider(p, r);
-        let y = |v: f32| r.top() + v * l.height;
-        title(p, r.left(), y(40.), "Link vibration", 19. * s, WHITE);
-        right(
-            p,
-            r.right(),
-            y(40.),
-            if low { "1 of 2" } else { "2 of 2" },
-            14. * s,
-            ICE,
-        );
-        let step = if low { "0%" } else { "100%" };
-        let lines = [
-            "In Razer Controller Setup or Synapse, open".to_string(),
-            format!("the same profile (slot {slot}). Set all vibration"),
-            format!("levels to {step}, save, then close the Razer app."),
-            "Keep the other settings unchanged.".to_string(),
-        ];
-        for (i, line) in lines.iter().enumerate() {
-            label(p, r.left(), y(96. + 25. * i as f32), line, 14. * s, WHITE);
-        }
-        label(
-            p,
-            r.left(),
-            y(238.),
-            "Emerald only reads during this check.",
-            14. * s,
-            MUTED,
-        );
-        label(
-            p,
-            r.left(),
-            y(263.),
-            "After linking, set your preferred level and apply.",
-            14. * s,
-            MUTED,
-        );
+        let s = l.scale;
+
+        let line = |y: f32, text: &str, size: f32, ink: C| {
+            centered(p, band(l, y, 1.).center(), text, size * s, ink)
+        };
+        let triggers = axis.trigger();
+        let sides = if triggers {
+            [Axis::LeftTrigger, Axis::RightTrigger]
+        } else {
+            [Axis::LeftStick, Axis::RightStick]
+        };
+        let nav = band(l, 89., 46.);
         if action(
             u,
-            at(r.right() - 172. * s, y(341.), 172. * s, 39. * s),
-            if low { "Check 0%" } else { "Check 100%" },
-            true,
-            !e.busy(),
-        ) {
-            e.start(d, u.ctx(), Request::Measure(slot));
-        }
-        if action(
-            u,
-            at(r.left(), y(341.), 100. * s, 39. * s),
-            "Cancel",
+            at(nav.left(), nav.top(), 90. * s, 37. * l.height),
+            "Back",
             false,
             !e.busy(),
         ) {
-            e.link = Link::Closed;
-            e.start(d, u.ctx(), Request::Load);
+            e.calibrating = None;
+            e.measured = None;
+            e.error = None;
+            return;
+        }
+        title(
+            p,
+            nav.left() + 106. * s,
+            nav.center().y - 4. * l.height,
+            "Calibration",
+            17. * s,
+            WHITE,
+        );
+        divider(p, band(l, 146., 1.));
+        let switch = band(l, 164., 41.);
+        if e.measured.is_none() && !e.busy() {
+            if let Some(right) = mouse_customize::layer_buttons(
+                self,
+                u,
+                switch,
+                "Calibrate input",
+                sides.map(Axis::name),
+                sides[1] == axis,
+                s,
+            ) {
+                e.calibrating = Some(sides[right as usize]);
+            }
+        } else {
+            line(183., axis.name(), 16., MINT);
+        }
+        let button = band(l, 443., 45.);
+        if let Some(start) = e.sampling {
+            let elapsed = start.elapsed().as_secs_f32();
+            line(
+                268.,
+                if elapsed < 1.5 {
+                    "Leave it at rest"
+                } else if triggers {
+                    "Press and release fully"
+                } else {
+                    "Rotate slowly along the outer edge"
+                },
+                17.,
+                WHITE,
+            );
+            line(
+                308.,
+                "Keep going until the measurement finishes.",
+                13.,
+                MUTED,
+            );
+            let progress = band(l, 368., 6.);
+            p.rect_filled(progress, 4., c(0x36494c));
+            p.rect_filled(
+                at(
+                    progress.left(),
+                    progress.top(),
+                    progress.width() * (elapsed / 7.2).min(0.98),
+                    progress.height(),
+                ),
+                4.,
+                MINT,
+            );
+            u.ctx().request_repaint_after(Duration::from_millis(40));
+        } else if let Some(sample) = e.measured {
+            line(
+                251.,
+                if sample.applied {
+                    "Calibration saved"
+                } else {
+                    "Measurement ready"
+                },
+                18.,
+                WHITE,
+            );
+            let values = sample.measured;
+            let message = if triggers {
+                format!("Range   {} – {}", values[0], values[1])
+            } else {
+                format!("Center   {}  ·  {}", values[0], values[3])
+            };
+            line(291., &message, 15., ICE);
+            line(
+                355.,
+                if sample.applied {
+                    "You can restore the original before leaving."
+                } else {
+                    "Saving changes this input across all profiles."
+                },
+                13.,
+                MUTED,
+            );
+            if action(
+                u,
+                button,
+                if sample.applied {
+                    "Restore original"
+                } else {
+                    "Save calibration"
+                },
+                true,
+                !e.busy() && !self.read_only && !self.writing && sample.measured != sample.original,
+            ) {
+                e.start(d, u.ctx(), Request::Calibrate(e.desired, sample));
+            }
+        } else {
+            line(249., "Start with the controller at rest.", 16., WHITE);
+            line(
+                292.,
+                if triggers {
+                    "Unlock the trigger and wait for the prompt."
+                } else {
+                    "Wait for the prompt, then rotate the stick."
+                },
+                14.,
+                MUTED,
+            );
+            line(
+                320.,
+                if triggers {
+                    "Fully press and release several times."
+                } else {
+                    "Trace the whole edge several times."
+                },
+                14.,
+                MUTED,
+            );
+            line(389., "Nothing changes until you save.", 13., ICE);
+            if action(
+                u,
+                button,
+                "Start measurement",
+                true,
+                !e.simulated() && !e.busy(),
+            ) {
+                e.start(d, u.ctx(), Request::Measure(e.desired, axis));
+            }
         }
     }
 
@@ -717,9 +970,19 @@ impl App {
         let r = band(l, 147., 1.);
         divider(&background(r), r);
         e.row_hover = None;
-        for (g, heading) in ["Extra bumpers", "Rear paddles"].into_iter().enumerate() {
-            let line = band(l, if g == 0 { 150. } else { 293. }, 38.);
-            let group = if g == 0 { 0..2 } else { 2..6 };
+        for (g, heading) in [
+            "Extra bumpers",
+            if e.edit.buttons[6].is_some() {
+                "Paddles & Share"
+            } else {
+                "Rear paddles"
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let line = band(l, if g == 0 { 150. } else { 273. }, 38.);
+            let group = if g == 0 { 0..2 } else { 2..7 };
             let mut heading_painter = background(line);
             if group
                 .into_iter()
@@ -740,6 +1003,9 @@ impl App {
             let r = assignment_row(l, i);
             let p = &background(r);
             let Some(binding) = e.edit.buttons[i] else {
+                if i == 6 {
+                    continue;
+                }
                 missing(p, r, key.label(), s);
                 continue;
             };
@@ -791,12 +1057,16 @@ impl App {
             }
             if (a.clicked() || e.open_row == Some(i)) && !e.busy() && !e.reload_needed {
                 e.selected = Some(key);
-                e.show_back = true;
+                e.prepare_keyboard(binding);
+                e.show_back = i != 6;
                 self.open(
                     Overlay::Choices(
                         ChoiceMenu::Gamepad(Menu::Assignment(
                             i,
-                            matches!(binding, gamepad::Binding::Key(..)),
+                            matches!(
+                                binding,
+                                gamepad::Binding::Key(..) | gamepad::Binding::Turbo(..)
+                            ),
                         )),
                         d.clone(),
                         a.id,
