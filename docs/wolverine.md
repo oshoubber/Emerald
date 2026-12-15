@@ -1,6 +1,6 @@
 # Wolverine controllers
 
-**Experimental in Emerald v0.4.2.** Reports and layouts have been tested in simulation. Physical testing of the new controls is still needed. Start with a spare onboard profile and note the original assignment.
+**Experimental in Emerald v0.4.3.** A user confirmed the connection fix on a wired V4 Tournament Edition. Other models and individual settings still need hardware testing. Start with a spare onboard profile and note the original assignment.
 
 ## Connect the V4 Tournament Edition
 

@@ -365,11 +365,23 @@ pub fn run(device: &Device, req: Request) -> Result<Response, String> {
         return Err("Controller identity changed. Reconnect it in PC mode.".into());
     }
     let hid = HidHandle::open(ep)?;
-    if !hid.supports_feature(report) {
-        return Err(format!(
-            "Windows did not expose configuration report {report}. Select PC mode."
-        ));
-    }
+    let ids = hid.controller_reports();
+    let mut io = Connection {
+        hid,
+        pid: device.pid,
+        report,
+        seq: 0,
+    };
+    let slot = probe_profile(report, &ids, |id| {
+        io.report = id;
+        active(&mut io)
+    })
+    .map_err(|why| {
+        format!(
+            "{:04X} · Interface 1 · 90-byte reports {ids:?}. {why}",
+            device.pid
+        )
+    })?;
     if let Request::Pulse(intensity) = req {
         if !motors(device.pid) {
             return Err("Vibration unavailable.".into());
@@ -387,13 +399,35 @@ pub fn run(device: &Device, req: Request) -> Result<Response, String> {
         pulse(device.pid, intensity)?;
         return Ok(Response::Pulse);
     }
-    let mut io = Connection {
-        hid,
-        pid: device.pid,
-        report,
-        seq: 0,
-    };
-    execute(&mut io, req)
+    execute_loaded(&mut io, req, slot)
+}
+
+// Only query the active profile during discovery. Never retry a setting write on another ID.
+fn probe_profile(
+    preferred: u8,
+    ids: &[u8],
+    mut query: impl FnMut(u8) -> Result<u8, String>,
+) -> Result<u8, String> {
+    let mut candidates = vec![preferred];
+    if let [only] = ids
+        && *only != preferred
+    {
+        candidates.insert(0, *only);
+    } else {
+        for id in [4, 10] {
+            if id != preferred && (ids.contains(&id) || (preferred == 10 && ids.is_empty())) {
+                candidates.push(id);
+            }
+        }
+    }
+    let mut errors = Vec::new();
+    for id in candidates {
+        match query(id) {
+            Ok(slot) => return Ok(slot),
+            Err(err) => errors.push(format!("Report {id} · {err}")),
+        }
+    }
+    Err(errors.join(" / "))
 }
 
 fn active(io: &mut impl Channel) -> Result<u8, String> {
@@ -678,8 +712,12 @@ fn plan_for(pid: u16, slot: u8, old: Settings, new: Settings) -> Result<Vec<Writ
     }
     Ok(batch)
 }
+#[cfg(test)]
 fn execute(io: &mut impl Channel, req: Request) -> Result<Response, String> {
-    let mut slot = active(io)?;
+    let slot = active(io)?;
+    execute_loaded(io, req, slot)
+}
+fn execute_loaded(io: &mut impl Channel, req: Request, mut slot: u8) -> Result<Response, String> {
     let conflict = "The active profile or its settings changed. Reload before applying.";
     let mut expected = None;
     match req {

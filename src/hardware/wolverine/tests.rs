@@ -426,3 +426,32 @@ fn modern_tuning_preserves_noneditable_bytes_and_guards_slot() {
     after.zones[0].as_mut().unwrap()[3] = 0;
     assert!(plan_for(pad.pid, 2, before, after).is_err());
 }
+
+#[test]
+fn controller_probe_uses_advertised_report_and_validates_before_applying() {
+    for id in [0, 4, 10, 12] {
+        let mut tried = vec![];
+        assert_eq!(
+            probe_profile(10, &[id], |report| {
+                tried.push(report);
+                Ok(2)
+            }),
+            Ok(2)
+        );
+        assert_eq!(tried, [id]);
+    }
+    assert_eq!(
+        probe_profile(10, &[], |report| {
+            assert_eq!(report, 10);
+            Ok(1)
+        }),
+        Ok(1)
+    );
+    let mut tried = vec![];
+    let result = probe_profile(10, &[4, 10], |id| {
+        tried.push(id);
+        Err("no response".into())
+    });
+    assert!(result.unwrap_err().contains("Report 4"));
+    assert_eq!(tried, [10, 4]);
+}

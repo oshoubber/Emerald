@@ -199,27 +199,37 @@ impl HidHandle {
         self.exchange_razer_locked(report_id, payload, ReplyTiming::fast(delay))
     }
 
-    // Check the report ID against the descriptor locally, before any traffic.
-    pub(super) fn supports_feature(&self, id: u8) -> bool {
+    // The largest feature on a collection is not necessarily its only report.
+    pub(super) fn controller_reports(&self) -> Vec<u8> {
         use windows_sys::Win32::Devices::HumanInterfaceDevice::{
-            HidP_Feature, HidP_InitializeReportForID,
+            HIDP_VALUE_CAPS, HidP_Feature, HidP_GetValueCaps,
         };
-        let mut buffer = vec![0; self.feature_len];
+        let Ok(caps) = self.caps() else { return vec![] };
+        let mut count = caps.NumberFeatureValueCaps;
+        if count == 0 {
+            return vec![];
+        }
+        let mut values = vec![HIDP_VALUE_CAPS::default(); count as usize];
         unsafe {
             let mut data = 0;
             if !HidD_GetPreparsedData(self.raw, &mut data) {
-                return false;
+                return vec![];
             }
-            let status = HidP_InitializeReportForID(
-                HidP_Feature,
-                id,
-                data,
-                buffer.as_mut_ptr(),
-                buffer.len() as u32,
-            );
+            let status = HidP_GetValueCaps(HidP_Feature, values.as_mut_ptr(), &mut count, data);
             HidD_FreePreparsedData(data);
-            status == HIDP_STATUS_SUCCESS
+            if status != HIDP_STATUS_SUCCESS {
+                return vec![];
+            }
         }
+        let mut ids: Vec<_> = values
+            .iter()
+            .take(count as usize)
+            .filter(|v| v.BitSize == 8 && v.ReportCount == 90)
+            .map(|v| v.ReportID)
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
     }
 
     // Sage controllers require pacing between transfers in both directions.

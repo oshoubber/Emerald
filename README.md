@@ -4,13 +4,13 @@
 
 Adjust sensitivity, map buttons, layer lighting effects and switch your whole desk between profiles. Emerald runs as one portable executable and keeps your settings on your PC.
 
-[Download v0.4.2 for Windows x64](https://github.com/oshoubber/Emerald/releases/tag/v0.4.2) · [Check your device](docs/lighting-compatibility.md) · [Browse all 46 previews](docs/gallery/README.md)
+[Download v0.4.3 for Windows x64](https://github.com/oshoubber/Emerald/releases/tag/v0.4.3) · [Check your device](docs/lighting-compatibility.md) · [Browse all 46 previews](docs/gallery/README.md)
 
 ![Emerald showing a Basilisk V3 Pro in Customize with the wheel click highlighted on the 3D button map](docs/devices.png)
 
-**New in v0.4.2** · Edit compatible Wolverine controllers in PC mode. Per-key lighting now lives in Studio. On v0.4.0 or later, use **Settings → About Emerald → Check for updates** to get the [signed update](docs/updates.md).
+**New in v0.4.3** · Fixed a connection error that blocked Customize on the wired Wolverine V4 Tournament Edition. On v0.4.0 or later, use **Settings → About Emerald → Check for updates** to get the [signed update](docs/updates.md).
 
-**[Wolverine setup](docs/wolverine.md)** · On the V4 Tournament Edition, hold **Function + Menu** and press **A** for PC mode. Use **Customize** to assign paddles or **Performance** to tune sticks and triggers. These controls are experimental and need testing on physical devices.
+**[Wolverine setup](docs/wolverine.md)** · On the V4 Tournament Edition, hold **Function + Menu** and press **A** for PC mode. Use **Customize** to assign paddles or **Performance** to tune sticks and triggers. Controller support is experimental.
 
 ## 🧭 Inside the app
 
