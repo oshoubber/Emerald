@@ -10,6 +10,10 @@ use egui::*;
 use ui::*;
 mod devices;
 mod frame;
+mod gamepad;
+pub(crate) fn controller_demo() -> bool {
+    std::env::args_os().any(|arg| arg == "--demo-wolverine")
+}
 mod info;
 mod inventory;
 mod library;
@@ -19,6 +23,7 @@ mod panels;
 mod preview_sheet;
 mod receipt;
 mod studio;
+mod updates;
 use std::{
     collections::BTreeMap,
     sync::mpsc::{Receiver, Sender},
@@ -45,6 +50,7 @@ enum Tab {
 }
 #[derive(Clone, Copy)]
 enum ChoiceMenu {
+    Gamepad(gamepad::Menu),
     Effects,
     Rate,
     Sleep,
@@ -53,6 +59,7 @@ enum ChoiceMenu {
 impl ChoiceMenu {
     fn count(self, device: &Device) -> usize {
         match self {
+            Self::Gamepad(menu) => menu.count(),
             Self::Effects => device.effects.len(),
             Self::Rate => device.rates.len(),
             Self::Sleep => 15,
@@ -63,7 +70,6 @@ impl ChoiceMenu {
 #[derive(Clone)]
 enum Overlay {
     Scenes,
-    Options,
     Pairing,
     LightingBatch,
     LightingPower(Device),
@@ -82,6 +88,7 @@ enum Overlay {
     Notices,
 }
 struct Draft {
+    controller: Option<Box<gamepad::Editor>>,
     lighting_paused: bool,
     power_status: service::PowerStatus,
     refresh_mouse: bool,
@@ -102,6 +109,7 @@ impl Default for Draft {
     fn default() -> Self {
         Self {
             live: Default::default(),
+            controller: None,
             sampled_at: None,
             buttons_read_at: None,
             lighting_paused: false,
@@ -208,6 +216,9 @@ impl Draft {
     }
 }
 pub struct App {
+    updates: updates::Updates,
+    settings: bool,
+    settings_focus: Option<Id>,
     native_shell: bool,
     lighting: lighting::Lighting,
     studio: studio::Editor,
@@ -250,6 +261,7 @@ pub struct App {
     scan_err: String,
     info_opened_at: f64,
     overlay: Option<Overlay>,
+    choice_bounds: Rect,
     closing: bool,
     openness: f32,
     focus_back: Option<Id>,
@@ -304,6 +316,7 @@ fn device_icon(d: &Device) -> u32 {
     use crate::graphics::products::Product::*;
     match crate::graphics::products::Product::identify(d) {
         Keyboard(_) | Keypad => 0xe765,
+        Controller(_) => 0xe7fc,
         Mouse(_) => 0xe962,
         Extended => MAT_WIDE,
         Firefly | Pad => MAT_STANDARD,
@@ -375,7 +388,9 @@ impl App {
         let macro_fixture = cfg!(feature = "visual-fixtures")
             && std::env::var_os("EMERALD_SNAPSHOT").is_some()
             && std::env::args().any(|a| a == "--macro-fixture");
-        let isolated_capture = profile_capture.is_some()
+        let controller_demo = controller_demo();
+        let isolated_capture = controller_demo
+            || profile_capture.is_some()
             || studio_capture
             || settings_capture
             || product_capture
@@ -417,7 +432,13 @@ impl App {
         let (tx, rx) = if isolated_capture {
             // Offline fixtures never start a hardware worker or persist preferences.
             let (events, receive) = std::sync::mpsc::channel();
-            if product_capture {
+            if controller_demo {
+                let mut controller =
+                    crate::hardware::preview_device(gamepad::PID).expect("Wolverine catalog entry");
+                controller.connection = "Simulated".into();
+                let _ = events.send(Update::Devices(vec![controller]));
+                let _ = events.send(Update::Done);
+            } else if product_capture {
                 let mut devices = studio::demo_devices();
                 for d in &mut devices {
                     d.connection = "USB".into();
@@ -500,7 +521,7 @@ impl App {
             read_only,
             busy: !(studio_capture || settings_capture),
             writing: false,
-            snapshot_mode: std::env::var_os("EMERALD_SNAPSHOT").is_some(),
+            snapshot_mode: controller_demo || std::env::var_os("EMERALD_SNAPSHOT").is_some(),
             isolated_capture,
             setup_edit: Default::default(),
             expanded_profile_device: None,
@@ -508,11 +529,17 @@ impl App {
             last_scan: None,
             scan_err: String::new(),
             info_opened_at: 0.,
-            overlay: std::env::args()
-                .any(|a| matches!(a.as_str(), "--preferences" | "--settings"))
-                .then_some(Overlay::Options),
+            overlay: None,
+            settings: std::env::args()
+                .any(|a| matches!(a.as_str(), "--preferences" | "--settings")),
+            settings_focus: None,
+            updates: updates::Updates::new(
+                ctx,
+                isolated_capture || std::env::var_os("EMERALD_SNAPSHOT").is_some(),
+            ),
             closing: false,
             openness: 0.,
+            choice_bounds: Rect::EVERYTHING,
             focus_back: None,
             modal_error: String::new(),
             editor: Default::default(),
@@ -559,7 +586,7 @@ impl App {
         self.device = d.key.clone();
         self.tab = if d.seiren() {
             Tab::Audio
-        } else if d.dpi_max.is_some() || d.waiting {
+        } else if d.dpi_max.is_some() || d.waiting || d.pid == gamepad::PID {
             Tab::Mouse
         } else {
             Tab::Light
@@ -612,9 +639,6 @@ impl App {
             self.focus_back = Some(*anchor);
         } else if self.overlay.is_none() {
             self.focus_back = ctx.memory(|m| m.focused());
-        }
-        if matches!(m, Overlay::Options) {
-            self.startup_enabled = crate::windows::startup::enabled();
         }
         if matches!(m, Overlay::Info(_)) {
             self.info_opened_at = ctx.input(|i| i.time);
@@ -792,7 +816,9 @@ impl App {
                             if key_painter && first.blackwidow() {
                                 self.tab = Tab::Keys;
                             } else if std::env::args().any(|arg| arg == "--customize")
-                                && (first.basilisk() || first.blackwidow())
+                                && (first.basilisk()
+                                    || first.blackwidow()
+                                    || first.pid == gamepad::PID)
                             {
                                 self.tab = Tab::Customize;
                             } else if self.capture.is_some()
@@ -802,7 +828,7 @@ impl App {
                                 self.tab = Tab::Light;
                                 self.open_lighting_power(first, ctx);
                             } else if std::env::args().any(|arg| arg == "--lighting")
-                                && !first.effects.is_empty()
+                                && (!first.effects.is_empty() || first.pid == gamepad::PID)
                             {
                                 self.tab = Tab::Light;
                             } else if first.seiren()
@@ -816,6 +842,7 @@ impl App {
                     }
                     for (key, s) in &mut self.drafts {
                         if !devs.iter().any(|d| d.key == *key) {
+                            s.controller = None;
                             s.sampled_at = None;
                             s.buttons_read_at = None;
                             s.live = Reading::default();
@@ -830,6 +857,7 @@ impl App {
                         && !self.snapshot_mode
                         && devs.iter().any(|d| {
                             !d.waiting
+                                && d.pid != gamepad::PID
                                 && self.prefs.default_index(&d.key).is_none_or(|i| {
                                     d.pid == 0x0c04
                                         && crate::hardware::wave::supported(d)
@@ -838,7 +866,7 @@ impl App {
                         })
                     {
                         let mut prefs = self.prefs.clone();
-                        for d in devs.iter().filter(|d| !d.waiting) {
+                        for d in devs.iter().filter(|d| !d.waiting && d.pid != gamepad::PID) {
                             let i = prefs.ensure_default(d);
                             if d.pid == 0x0c04
                                 && prefs.profiles[i].assignments[&d.key].is_empty()
@@ -1114,6 +1142,11 @@ impl App {
         if self.isolated_capture {
             return;
         }
+        if self.updates.busy() {
+            // The service continues lighting and completes pending work. Avoid
+            // scheduling fresh background polls during the short handoff.
+            return;
+        }
         if !self.busy
             && let Some((key, s)) = self.drafts.iter_mut().find(|(_, s)| s.refresh_mouse)
         {
@@ -1235,7 +1268,7 @@ impl App {
             C::WHITE,
         );
         title(p, 79., 46., "Emerald", 23., WHITE);
-        let width = crate::windows::shell::NAV_WIDTH;
+        let width = crate::windows::shell::nav_width(w);
         let step = (width - 10.) / 4.;
         let x = (w - width) * 0.5 + 5.;
         self.pane(p, at(x - 5., 23., width, 50.), 25.);
@@ -1244,7 +1277,9 @@ impl App {
             self.page as usize as f32,
             u.style().animation_time,
         );
-        self.lens(p, at(x + selected * step, 28., step, 40.));
+        if !self.settings {
+            self.lens(p, at(x + selected * step, 28., step, 40.));
+        }
         for (i, (page, label, code)) in [
             (Page::Devices, "Devices", 0xe772),
             (Page::Studio, "Studio", 0xe790),
@@ -1259,8 +1294,9 @@ impl App {
                 at(x + step * i as f32, 28., step, 40.),
                 label,
                 code,
-                self.page == page,
+                self.page == page && !self.settings,
             ) {
+                self.settings = false;
                 if page == Page::Studio && self.page != Page::Studio {
                     self.enter_studio();
                 }
@@ -1268,9 +1304,7 @@ impl App {
                 self.intro = time;
             }
         }
-        if icon(u, at(w - 198., y - 19., 40., 38.), "Preferences", 0xe713) {
-            self.open(Overlay::Options, ctx);
-        }
+        self.settings_header(u, w, y);
         p.line_segment(
             [pos2(w - 149., y - 11.), pos2(w - 149., y + 11.)],
             Stroke::new(1.0f32, LINE),

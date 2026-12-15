@@ -7,7 +7,7 @@ use crate::graphics::{
 };
 use crate::hardware::preview_device;
 
-const SHEETS: [(&str, [(u16, &str); 8]); 5] = [
+const SHEETS: [(&str, [(u16, &str); 8]); 6] = [
     (
         "Keyboards",
         [
@@ -73,6 +73,19 @@ const SHEETS: [(&str, [(u16, &str); 8]); 5] = [
             (0x00b3, "Accessory module"),
         ],
     ),
+    (
+        "Wolverine controllers",
+        [
+            (0x0a4c, "V3 Pro"),
+            (0x0a45, "V3 Tournament Edition"),
+            (0x0a2e, "V2 Chroma"),
+            (0x0a29, "V2"),
+            (0x0a14, "Ultimate"),
+            (0x0a15, "Tournament Edition"),
+            (0x0a57, "V3 Pro 8K PC · Rear"),
+            (0x0a2e, "V2 Chroma · Rear"),
+        ],
+    ),
 ];
 
 fn model(pid: u16, label: &str) -> Product {
@@ -122,7 +135,7 @@ impl App {
             p,
             1244. * scale,
             50. * scale,
-            &format!("Device gallery    0{} / 05", index + 1),
+            &format!("Device gallery    0{} / 0{}", index + 1, SHEETS.len()),
             16. * scale,
             MUTED,
         );
@@ -133,6 +146,10 @@ impl App {
             border(p, cell, 24., WHITE.gamma_multiply(0.15));
             let model = model(pid, label);
             let mut view = View::hero(model);
+            if label.ends_with("· Rear") {
+                view.rotation[2] += std::f32::consts::PI;
+                view.rotation[1] = -0.28;
+            }
             let pos = center - vec2(0., 20.) * scale;
             glow(p, pos, 141. * scale, 120. * scale, ICE.gamma_multiply(0.16));
             view.zoom *= scale * if model.wide() { 0.46 } else { 0.69 };
@@ -144,6 +161,7 @@ impl App {
                     view,
                     still: false,
                     phase: 1.2,
+                    indicator: None,
                     emphasis: (0, 0.),
                 },
             );
@@ -163,7 +181,9 @@ impl App {
 fn gallery_contains_every_preview_once() {
     let models: Vec<_> = SHEETS
         .into_iter()
-        .flat_map(|(_, items)| items.map(|(pid, name)| model(pid, name)))
+        .flat_map(|(_, items)| items)
+        .filter(|(_, name)| !name.ends_with("· Rear"))
+        .map(|(pid, name)| model(pid, name))
         .collect();
     let expected = Product::samples();
     assert_eq!(models.len(), expected.len());

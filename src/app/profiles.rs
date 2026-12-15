@@ -512,8 +512,20 @@ impl App {
             self.open_setup(None, u.ctx());
         }
 
-        let mut keys: Vec<&str> = self.devices.iter().map(|d| d.key.as_str()).collect();
+        let mut keys: Vec<&str> = self
+            .devices
+            .iter()
+            .filter(|d| d.pid != gamepad::PID)
+            .map(|d| d.key.as_str())
+            .collect();
         for key in self.prefs.profiles.iter().filter_map(Preset::device) {
+            if self
+                .devices
+                .iter()
+                .any(|d| d.key == key && d.pid == gamepad::PID)
+            {
+                continue;
+            }
             if !keys.contains(&key) {
                 keys.push(key);
             }

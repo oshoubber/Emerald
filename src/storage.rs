@@ -116,6 +116,8 @@ pub struct Prefs {
     pub wave_speeds: BTreeMap<String, u8>,
     pub lighting_power: BTreeMap<String, LightingPower>,
     pub lighting_levels: BTreeMap<String, u8>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub controller_motors: BTreeMap<String, u8>,
     pub matte: u16,
     pub flat_preview: bool,
     pub mouse_button_list: bool,
@@ -168,6 +170,7 @@ impl Default for Prefs {
             wave_speeds: BTreeMap::new(),
             lighting_power: BTreeMap::new(),
             lighting_levels: BTreeMap::new(),
+            controller_motors: BTreeMap::new(),
             matte: 18,
             flat_preview: false,
             mouse_button_list: false,
@@ -202,7 +205,7 @@ pub struct SceneSet {
     pub devices: BTreeMap<String, std::sync::Arc<crate::model::Scene>>,
 }
 
-fn path() -> Result<PathBuf, String> {
+pub(crate) fn path() -> Result<PathBuf, String> {
     Ok(
         PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("Missing local data folder")?)
             .join("Emerald Devices")

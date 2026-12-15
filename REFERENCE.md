@@ -4,7 +4,7 @@
 
 Each push to `master` tests and packages the Windows x64 executable. Download the **Emerald-Windows-x64** artifact from the [workflow run](https://github.com/oshoubber/Emerald/actions/workflows/windows-release.yml).
 
-To publish, push a tag matching the version in `Cargo.toml` with a leading `v`. GitHub publishes the tested executable and a SHA-256 checksum. Release notes come from `docs/releases/<tag>.md` when present. The v0.2.0 public beta and versions with prerelease suffixes are marked as prereleases.
+Push a tag matching the version in `Cargo.toml` with a leading `v`. GitHub publishes the tested executable and a SHA-256 checksum. Stable releases include a [signed update manifest](docs/updates.md). Release notes come from `docs/releases/<tag>.md` when present. The v0.2.0 public beta and versions with prerelease suffixes are marked as prereleases.
 
 ## Running Emerald
 
@@ -12,7 +12,7 @@ Emerald is an independent Windows x64 app for selected Razer devices. Open `dist
 
 X hides Emerald in the Windows tray. Minimize keeps it on the taskbar. Click the tray icon or reopen the desktop shortcut to restore the window. Right-click the tray icon to exit.
 
-**Preferences → Pause Razer services** is optional. Exit Synapse first, then approve the Windows prompt. Emerald saves and removes the Razer App Engine sign-in entry for your Windows account. It stops and disables Chroma SDK, SDK Server, diagnostics, Experience, Elevation, Gaming Services Updater and Game Manager Service 3 for all users where installed. This persists across restarts even when Emerald is closed. Chroma integrations and Razer updates may be unavailable while paused. Drivers are untouched.
+**Settings → Pause Razer services** is optional. Exit Synapse first, then approve the Windows prompt. Emerald saves and removes the Razer App Engine sign-in entry for your Windows account. It stops and disables Chroma SDK, SDK Server, diagnostics, Experience, Elevation, Gaming Services Updater and Game Manager Service 3 for all users where installed. This persists across restarts even when Emerald is closed. Chroma integrations and Razer updates may be unavailable while paused. Drivers are untouched.
 
 Switch it off from the same Windows account to restore the original sign-in command, each service’s startup mode and the services that were running. Restore before removing Emerald. If you uninstall Synapse first, Emerald skips missing services and the uninstalled launcher. It preserves replacement sign-in entries. The service backup is stored in the machine registry and the sign-in backup in the user registry. If you see **Partly paused** after upgrading, switch off and on again to include the additional components.
 
@@ -158,6 +158,8 @@ Choose **2D** or **3D** below a device preview. Emerald remembers one choice for
 
 Previews use a shared model for each family. For example, the BlackWidow V4 Pro has a macro column and dial, while smaller keyboards omit the number pad. Headset ear cups, microphone bodies and mouse shapes vary by family. Emerald uses the catalog identity and, for unfamiliar devices, the USB product name when available. Unidentified hardware gets a neutral module. A device icon remains available if the graphics driver cannot render a preview.
 
+For a recognized Wolverine, switch between **Front** and **Rear**. Hover over a control in the model or button map to locate it. The [wired Wolverine V3 Pro in PC mode](docs/wolverine.md) also has experimental onboard settings. Run `Emerald.exe --demo-wolverine` to try all three tabs with four simulated profiles. Changes last only for the demo session.
+
 These illustrations do not determine hardware support. Button assignments, Studio zones and settings still use the device's own capabilities. A connected headset may have a preview with no editable controls.
 
 On compatible GPUs the 3D view uses 4× multisample anti-aliasing to smooth the edges of the geometry, including the thin illuminated rims on mats. Emerald then averages four samples from the rendered texture and blends the glow into the remaining color range. If the GPU cannot provide the multisample buffers, the preview falls back to supersampling alone. Switching to 2D releases the multisample storage.
@@ -166,7 +168,7 @@ To reproduce the [device gallery](docs/gallery/README.md) and README screenshots
 
 ```powershell
 cargo build --locked --release --features visual-fixtures
-.\qa\check-layouts.ps1 -Only GalleryKeys,GalleryMice,GalleryAudio,GalleryDesk,GalleryHardware,Buttons,Desk,ProfileOpen
+.\qa\check-layouts.ps1 -Only GalleryKeys,GalleryMice,GalleryAudio,GalleryDesk,GalleryHardware,GalleryControllers,Wolverine,WolverineBack,Buttons,Desk,ProfileOpen
 ```
 
 The script saves compact and regular captures in `qa/results/layouts`. The documentation uses the regular captures.

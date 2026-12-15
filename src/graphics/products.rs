@@ -44,8 +44,33 @@ pub(crate) enum Headset {
     Oval,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Wolverine {
+    Ultimate,
+    Tournament,
+    V2,
+    Chroma,
+    V3,
+    V3Tournament,
+}
+
+impl Wolverine {
+    pub fn paddles(self) -> usize {
+        match self {
+            Self::V2 => 0,
+            Self::Tournament => 2,
+            _ => 4,
+        }
+    }
+
+    pub fn modern(self) -> bool {
+        matches!(self, Self::V3 | Self::V3Tournament)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Product {
+    Controller(Wolverine),
     Mouse(Mouse),
     Keyboard(Board),
     Laptop,
@@ -186,7 +211,24 @@ impl Product {
     // Match only the illustration. Unclassified electronics use a neutral module.
     fn from_label(name: &str, kind: Kind) -> Self {
         let has = |part| contains(name, part);
-        if has("hammerhead") || has("earbud") {
+        if has("wolverine") && !has("v2 pro") && !has("ps5") && !has("playstation") {
+            let tournament = has("tournament") || has(" TE");
+            Self::Controller(if has("V3") && tournament {
+                Wolverine::V3Tournament
+            } else if has("V3") {
+                Wolverine::V3
+            } else if has("V2") && has("Chroma") {
+                Wolverine::Chroma
+            } else if has("V2") {
+                Wolverine::V2
+            } else if tournament {
+                Wolverine::Tournament
+            } else if has("Ultimate") {
+                Wolverine::Ultimate
+            } else {
+                return Self::Module;
+            })
+        } else if has("hammerhead") || has("earbud") {
             Self::Earbuds
         } else if has("kitty") {
             Self::Headset(Headset::Kitty)
@@ -257,6 +299,7 @@ impl Product {
         matches!(
             self,
             Self::Keyboard(_)
+                | Self::Controller(_)
                 | Self::Extended
                 | Self::Firefly
                 | Self::Laptop
@@ -311,7 +354,7 @@ mod tests {
             names.len(),
             Product::samples().len()
         );
-        assert!(count >= 283);
+        assert!(count >= 294);
     }
 
     #[test]
@@ -339,6 +382,12 @@ mod tests {
     #[test]
     fn usb_labels_refine_generic_illustrations() {
         for (name, visual) in [
+            ("Wolverine V2 Pro", Product::Module),
+            (
+                "RAZER WOLVERINE V3 PRO FOR XBOX",
+                Product::Controller(Wolverine::V3),
+            ),
+            ("Razer Chroma Addressable RGB Controller", Product::Module),
             ("RAZER SEIREN V3 MINI", Product::DesktopMic { mini: true }),
             ("Razer Seiren X", Product::DesktopMic { mini: false }),
             ("Seiren V3 Chroma", Product::DesktopMic { mini: false }),

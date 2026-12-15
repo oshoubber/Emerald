@@ -11,11 +11,13 @@ Search for your model and match the connection. A keyboard may have different pr
 | Keys + lighting | BlackWidow Elite lighting, key assignments and software keyboard controls. |
 | Dock + lighting | Mouse Dock Pro lighting and paired mouse discovery. |
 
-**Seiren V3 Chroma** (USB `0x056F`) has a dedicated microphone and lighting implementation outside the 283-entry catalog. Other Seiren models may receive a family preview from their USB name.
+**Seiren V3 Chroma** (USB `0x056F`) has a dedicated microphone and lighting implementation outside the 294-entry catalog. Other Seiren models may receive a family preview from their USB name.
+
+**Wolverine controllers** have an interactive button map. The [wired V3 Pro in PC mode](wolverine.md) also has experimental onboard controls. USB IDs follow the [original Wolverine](https://www.pcgamingwiki.com/wiki/Controller%3ARazer_Wolverine), [V2](https://www.pcgamingwiki.com/wiki/Controller%3ARazer_Wolverine_V2) and [V3](https://www.pcgamingwiki.com/wiki/Controller%3ARazer_Wolverine_V3) hardware tables and the [V3 Pro receiver report](https://github.com/openrazer/openrazer/issues/2672). A receiver entry identifies the USB adapter. It cannot confirm that the controller is awake or paired.
 
 ## Catalog
 
-The catalog has 73 IDs with lighting controls, 7 with experimental mouse controls and 203 with previews only. If you see **Detected only** on an ID with controls, include the exact connection, USB ID and model in your [report](https://github.com/oshoubber/Emerald/issues). Omit serial numbers.
+The catalog has 73 IDs with lighting controls, 7 with experimental mouse controls, 1 experimental controller and 213 with previews only. If you see **Detected only** on an ID with controls, include the exact connection, USB ID and model in your [report](https://github.com/oshoubber/Emerald/issues). Omit serial numbers.
 
 <details>
 <summary>How to read the technical columns</summary>
@@ -290,6 +292,17 @@ The comparison uses [OpenRGB detection and controller data at 86938c5](https://g
 | 0x0527 | Razer Kraken Ultimate | USB | Preview only | 3/c/1 | Detection only in reference data |
 | 0x0560 | Razer Kraken Kitty Edition V2 | USB | Preview only | 3/c/1 | Detection only in reference data |
 | 0x0A24 | Razer BlackWidow V3 Tenkeyless | USB | Lighting | 2/1/2 | Keyboard lighting |
+| 0x0A14 | Razer Wolverine Ultimate | USB | Preview only | — | Controller layout |
+| 0x0A15 | Razer Wolverine Tournament Edition | USB | Preview only | — | Controller layout |
+| 0x0A29 | Razer Wolverine V2 | USB | Preview only | — | Controller layout |
+| 0x0A2E | Razer Wolverine V2 Chroma | USB | Preview only | — | Controller layout |
+| 0x0A3F | Razer Wolverine V3 Pro | Receiver | Preview only | — | Controller layout |
+| 0x0A43 | Razer Wolverine V3 Tournament Edition | USB | Preview only | — | Controller layout |
+| 0x0A45 | Razer Wolverine V3 Tournament Edition | USB | Preview only | — | Controller layout |
+| 0x0A4C | Razer Wolverine V3 Pro | Cable | Controller (experimental) | — | [PC mode](wolverine.md) |
+| 0x0A57 | Razer Wolverine V3 Pro 8K PC | Cable | Preview only | — | Controller layout |
+| 0x0A59 | Razer Wolverine V3 Pro 8K PC | Receiver | Preview only | — | Controller layout |
+| 0x0A5A | Razer Wolverine V3 Tournament Edition 8K PC | USB | Preview only | — | Controller layout |
 | 0x0C00 | Razer Firefly | USB | Preview only | 0/1/2 | Detection only in reference data |
 | 0x0C01 | Razer Goliathus | USB | Lighting | 0/1/2 | Extended lighting, test pending |
 | 0x0C02 | Razer Goliathus Extended | USB | Lighting | 0/1/2 | Device-specific implementation |

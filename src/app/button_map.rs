@@ -201,6 +201,7 @@ pub(super) fn show(
                 still: false,
                 view: cam,
                 phase: 0.,
+                indicator: None,
                 emphasis: (
                     part,
                     if settled {

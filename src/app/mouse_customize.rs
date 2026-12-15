@@ -332,7 +332,7 @@ fn mouse_selection(u: &Ui, id: Id) -> Selection {
         .unwrap_or_default()
 }
 
-pub(super) fn layer_buttons(
+pub(in crate::app) fn layer_buttons(
     app: &App,
     u: &Ui,
     r: Rect,

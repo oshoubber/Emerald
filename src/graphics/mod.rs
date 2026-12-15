@@ -1,4 +1,5 @@
 pub(crate) mod art;
+pub(crate) mod controller;
 pub(crate) mod dock_icons;
 pub(crate) mod hologram;
 pub(crate) mod palette;

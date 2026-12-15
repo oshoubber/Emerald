@@ -248,6 +248,12 @@ impl Work {
 }
 
 type Selection = BTreeMap<String, Vec<usize>>;
+impl Editor {
+    pub(super) fn unsaved(&self) -> bool {
+        self.work.dirty
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Editor {
     work: Work,

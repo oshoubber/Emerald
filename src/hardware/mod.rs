@@ -22,6 +22,7 @@ mod power;
 mod rings;
 pub mod seiren;
 pub mod wave;
+pub mod wolverine;
 
 pub use self::hid::{HidEndpoint, HidHandle, collections as hid_collections, razer_payload};
 pub use self::power::{PowerBlank, power_supported, remembers_brightness, shutdown_docks};
@@ -272,6 +273,27 @@ fn physical_devices() -> Result<BTreeMap<String, PhysicalDevice>, String> {
     Ok(devices)
 }
 
+fn add_usb_controllers(
+    devices: &mut BTreeMap<String, PhysicalDevice>,
+    parents: Vec<(String, u16)>,
+) {
+    for (key, pid) in parents {
+        // If a HID parent couldn't be resolved, prefer the existing entry to
+        // duplicating it. Distinct resolved instances of one model stay distinct.
+        if devices
+            .iter()
+            .any(|(id, d)| d.pid == pid && !id.starts_with(r"usb\"))
+        {
+            continue;
+        }
+        devices.entry(key).or_insert_with(|| PhysicalDevice {
+            pid,
+            name: None,
+            endpoints: Vec::new(),
+        });
+    }
+}
+
 fn merge_connection_routes(
     devices: &mut BTreeMap<String, PhysicalDevice>,
     mut identity: impl FnMut(&PhysicalDevice) -> Option<[u8; 22]>,
@@ -311,7 +333,6 @@ fn merge_connection_routes(
     }
 }
 
-#[cfg(any(test, feature = "visual-fixtures"))]
 pub(crate) fn preview_device(pid: u16) -> Option<Device> {
     let entry = catalog::lookup(pid)?;
     let lighting = Lighting::for_pid(pid);
@@ -334,7 +355,9 @@ pub(crate) fn product_name(pid: u16) -> Option<&'static str> {
 pub fn discover() -> Result<Vec<Device>, String> {
     let mut found = Vec::new();
     let mut routes = BTreeMap::new();
-    for (key, device) in physical_devices()? {
+    let mut devices = physical_devices()?;
+    add_usb_controllers(&mut devices, hid::usb_controllers());
+    for (key, device) in devices {
         let pid = device.pid;
         let mut entries = mouse::devices(pid, &device.endpoints);
         if entries.is_empty() {
@@ -351,7 +374,12 @@ pub fn discover() -> Result<Vec<Device>, String> {
                             .unwrap_or_else(|| format!("Razer USB device {pid:04X}")),
                         kind: model.as_ref().map_or(Kind::Other, |m| m.kind),
                         connection: model.map_or("USB", |m| m.link.label()).into(),
-                        note: "No controls available for this device".into(),
+                        note: if pid == wolverine::PID {
+                            "Experimental controller support. Use a USB cable in PC mode."
+                        } else {
+                            "No controls available for this device"
+                        }
+                        .into(),
                         ..Device::default()
                     }
                 }),
@@ -659,11 +687,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn controller_inventory_preserves_two_units_without_duplicate_hid_entries() {
+        let mut map = BTreeMap::new();
+        let unit = (r"usb\vid_1532&pid_0a4c\one".to_owned(), 0x0a4c);
+        add_usb_controllers(
+            &mut map,
+            vec![
+                unit.clone(),
+                unit,
+                (r"usb\vid_1532&pid_0a4c\two".into(), 0x0a4c),
+            ],
+        );
+        assert_eq!(map.len(), 2);
+        assert!(map.values().all(|d| d.endpoints.is_empty()));
+    }
+
+    #[test]
     fn published_compatibility_matches_available_controls() {
         let mut catalog: BTreeMap<_, _> = (0..=u16::MAX)
             .filter_map(|pid| catalog::lookup(pid).map(|entry| (pid, entry)))
             .collect();
-        let mut counts = [0; 3];
+        let mut counts = [0; 4];
         for row in include_str!("../../docs/lighting-compatibility.md")
             .lines()
             .filter_map(|line| line.strip_prefix("| 0x"))
@@ -676,6 +720,7 @@ mod tests {
             assert_eq!(cells.next(), Some(entry.name));
             let controls = cells.nth(1).unwrap();
             let (expected, category) = match pid {
+                wolverine::PID => ("Controller (experimental)", 3),
                 KEYBOARD => ("Keys + lighting", 0),
                 0x00a4 => ("Dock + lighting", 0),
                 0x00aa | 0x00ab => ("Mouse + lighting", 0),
@@ -690,7 +735,7 @@ mod tests {
             catalog.is_empty(),
             "missing product IDs in the compatibility table"
         );
-        assert_eq!(counts, [73, 7, 203], "update published coverage counts");
+        assert_eq!(counts, [73, 7, 213, 1], "update published coverage counts");
     }
 
     #[test]

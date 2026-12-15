@@ -349,8 +349,23 @@ fn show() {
             SW_SHOW
         };
         ShowWindow(state.window, command);
+        // A hidden window may have consumed the worker's last repaint request.
+        // Ensure the first restored frame sees any cached update offer.
+        PostMessageW(
+            state.window,
+            windows_sys::Win32::UI::WindowsAndMessaging::WM_PAINT,
+            0,
+            0,
+        );
         SetForegroundWindow(state.window);
     }
+}
+
+pub fn exit_for_update(ctx: &egui::Context) {
+    let mut state = TRAY.get();
+    state.exit_requested = true;
+    TRAY.set(state);
+    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
 }
 
 fn request_exit() {

@@ -61,6 +61,71 @@ impl App {
                     },
                 );
                 row(u, "USB ID", Some(format!("1532:{:04X}", d.pid)));
+                if let Some(editor) = draft.controller.as_deref() {
+                    section(
+                        u,
+                        if editor.simulated() {
+                            "Simulated profile"
+                        } else {
+                            "Onboard profile"
+                        },
+                    );
+                    if let Some(profile) = editor.profile.as_ref() {
+                        let v = profile.values;
+                        row(
+                            u,
+                            "Profile",
+                            Some(profile.names[usize::from(profile.slot) - 1].clone()),
+                        );
+                        row(
+                            u,
+                            "Polling rate",
+                            v.interval.map(|ms| {
+                                if ms == 1 {
+                                    "1,000 Hz".into()
+                                } else {
+                                    "250 Hz".into()
+                                }
+                            }),
+                        );
+                        row(
+                            u,
+                            "D-pad",
+                            v.four_way
+                                .map(|four| if four { "4-way".into() } else { "8-way".into() }),
+                        );
+                        for (i, side) in ["Left", "Right"].iter().enumerate() {
+                            row(
+                                u,
+                                &format!("{side} dead zone"),
+                                v.sticks[i].map(|v| format!("{v}%")),
+                            );
+                            if let Some([min, max]) = v.ranges[i] {
+                                row(
+                                    u,
+                                    &format!("{side} trigger"),
+                                    Some(format!("{min}% – {max}%")),
+                                );
+                            }
+                        }
+                        if let Some(v) = v.vibration {
+                            row(u, "Vibration", Some(format!("{v}%")));
+                        }
+                        row(u, "Status light", v.led.map(|led| led.name().into()));
+                        row(
+                            u,
+                            "Brightness",
+                            v.brightness.map(|v| format!("{}%", percent(v))),
+                        );
+                        section(u, "Button assignments");
+                        for (key, value) in gamepad::SOURCES.into_iter().zip(v.buttons) {
+                            row(u, key.label(), value.map(gamepad::assignment_text));
+                        }
+                    } else {
+                        row(u, "Controller", None);
+                    }
+                    return;
+                }
                 if d.seiren() {
                     section(u, "Audio");
                     for (key, state) in [

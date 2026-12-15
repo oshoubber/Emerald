@@ -5,6 +5,7 @@ impl App {
         let Some(m) = self.overlay.clone() else {
             return;
         };
+        let opening = self.openness == 0.;
         let delta = ctx.input(|i| i.stable_dt.clamp(0.002, 0.035));
         self.openness = (self.openness
             + if self.closing {
@@ -34,7 +35,7 @@ impl App {
                 && self.device == device.key
                 && let Some(field) = ctx.read_response(*anchor)
             {
-                self.choice_popup(ctx, &field, device, *menu, t);
+                self.choice_popup(ctx, &field, device, *menu, t, opening);
             } else {
                 self.overlay = None;
                 self.focus_back = None;
@@ -60,8 +61,6 @@ impl App {
             }
         } else if matches!(m, Overlay::Scenes) {
             554.
-        } else if matches!(m, Overlay::Options) {
-            584.
         } else if matches!(m, Overlay::LightingPower(_)) {
             304.
         } else if matches!(m, Overlay::Pairing) {
@@ -147,7 +146,6 @@ impl App {
                 Overlay::DeleteMacro(_) => "Delete macro?",
                 Overlay::Macro(None) => "New macro",
                 Overlay::Macro(Some(_)) => "Edit macro",
-                Overlay::Options => "Preferences",
                 Overlay::Pairing => "HyperSpeed pairing",
                 Overlay::LightingBatch => self.lighting_batch_heading(),
                 Overlay::LightingPower(_) => "Switch off lighting",
@@ -182,7 +180,6 @@ impl App {
             );
             match &m {
                 Overlay::Scenes => self.scene_library(u, body),
-                Overlay::Options => self.options(u, body),
                 Overlay::Pairing => self.pairing(u, body),
                 Overlay::LightingBatch => self.lighting_batch(
                     u,
@@ -362,105 +359,113 @@ impl App {
         d: &Device,
         menu: ChoiceMenu,
         t: f32,
+        opening: bool,
     ) {
         let anchor = field.rect;
         let count = menu.count(d);
         let row_height = choice_height(count);
-        let full_height = 16. + count as f32 * row_height;
-        let screen = ctx.screen_rect().shrink(6.);
-        let below = screen.bottom() - anchor.bottom();
-        let above = anchor.top() - screen.top();
-        let (down, height) = choice_viewport(count, row_height, below, above);
-        let width = anchor.width();
-        let y = if down {
-            anchor.bottom()
-        } else {
-            anchor.top() - height
+        let assignment = match menu {
+            ChoiceMenu::Gamepad(gamepad::Menu::Assignment(_, keyboard)) => Some(keyboard),
+            _ => None,
         };
-        let rect = at(anchor.left(), y, width, height);
-        let field_corners = if down {
-            CornerRadius {
-                nw: 10,
-                ne: 10,
-                sw: 0,
-                se: 0,
-            }
-        } else {
-            CornerRadius {
-                nw: 0,
-                ne: 0,
-                sw: 10,
-                se: 10,
-            }
+        let limits = ctx.screen_rect().shrink(12.).intersect(self.choice_bounds);
+        let Some((rect, viewport)) = choice_layout(anchor, limits, count, assignment.is_some())
+        else {
+            self.closing = true;
+            return;
         };
-        ctx.layer_painter(field.layer_id).rect(
-            anchor,
-            field_corners,
-            WHITE.gamma_multiply(0.045 * t),
-            Stroke::new(1.0_f32, LINE.gamma_multiply(t)),
-            StrokeKind::Inside,
-        );
+        let width = rect.width();
         Area::new(field.id.with("choices"))
             .order(Order::Foreground)
             .kind(UiKind::Popup)
             .fixed_pos(rect.min)
             .default_size(rect.size())
+            // Recompute placement on every frame, including while resizing.
+            // The Area's cached height can belong to a different menu.
+            .constrain(false)
             .movable(false)
             .fade_in(false)
             .show(ctx, |u| {
                 u.set_opacity(t);
-                u.set_width(width);
+                u.set_min_size(rect.size());
+                u.set_clip_rect(rect);
                 if self.closing {
                     u.disable();
                 }
-                let bounds = Rect::from_min_size(u.cursor().min, rect.size());
-                // Clip the joined edge flat while retaining the glass rim on the exposed end.
-                let radius = 16.;
-                let mut surface = bounds;
-                if down {
-                    surface.min.y -= radius;
-                } else {
-                    surface.max.y += radius;
-                }
-                let p = u.painter().with_clip_rect(bounds);
-                self.pane(&p, surface, radius);
-                p.rect_filled(surface.shrink(1.), radius - 1., C::from_black_alpha(135));
-                let list = ScrollArea::vertical()
-                    .max_height(height)
-                    .auto_shrink([false, false])
-                    .show(u, |u| {
-                        let (_, r) = u.allocate_space(vec2(u.available_width(), full_height));
-                        self.choices(u, r, d, menu);
-                    });
-                let view = list.inner_rect;
-                let remaining = list.content_size.y - view.height() - list.state.offset.y;
-                let depth = (row_height * 0.85).min(view.height() * 0.4);
-                if remaining > 0.5 && depth > 0. {
-                    let strength = (remaining / depth).min(1.);
-                    let mut fade = Mesh::default();
-                    for (i, (fraction, alpha)) in [(0., 0.), (0.35, 36.), (0.7, 162.), (1., 248.)]
-                        .into_iter()
-                        .enumerate()
+                let p = u.painter().with_clip_rect(rect);
+                self.pane(&p, rect, 15.);
+                p.rect_filled(rect.shrink(1.), 14., C::from_black_alpha(112));
+                if let Some(keyboard) = assignment {
+                    let buttons = at(rect.left() + 9., rect.top() + 8., width - 18., 36.);
+                    if let Some(next) = devices::layer_buttons(
+                        self,
+                        u,
+                        buttons,
+                        "Assignment type",
+                        ["Controller", "Keyboard"],
+                        keyboard,
+                        1.,
+                    ) && let Some(Overlay::Choices(
+                        ChoiceMenu::Gamepad(gamepad::Menu::Assignment(_, selected)),
+                        ..,
+                    )) = &mut self.overlay
                     {
-                        let y = view.bottom() - depth * (1. - fraction);
-                        // Follow the rounded lower corners when opening downward.
-                        let dy = if down {
-                            (radius - (view.bottom() - y)).max(0.)
-                        } else {
-                            0.
-                        };
-                        let inset = 1. + radius - (radius * radius - dy * dy).max(0.).sqrt();
-                        let shade = C::from_rgba_unmultiplied(18, 22, 24, (alpha * strength) as u8);
-                        fade.colored_vertex(pos2(view.left() + inset, y), shade);
-                        fade.colored_vertex(pos2(view.right() - inset, y), shade);
-                        if i > 0 {
-                            let n = (2 * i) as u32;
-                            fade.add_triangle(n - 2, n - 1, n);
-                            fade.add_triangle(n, n - 1, n + 1);
-                        }
+                        *selected = next;
+                        ctx.request_repaint();
                     }
-                    p.add(Shape::mesh(fade));
                 }
+                // The scroll area normally expands its paint clip for widget
+                // shadows. Give it a hard inset boundary for both paint and hits.
+                let mut body = u.new_child(UiBuilder::new().max_rect(viewport));
+                body.set_clip_rect(viewport);
+                let style = &mut body.style_mut().spacing.scroll;
+                style.floating = true;
+                style.bar_width = 6.;
+                style.floating_width = 2.5;
+                style.dormant_handle_opacity = 0.55;
+                style.foreground_color = true;
+                let list = ScrollArea::vertical()
+                    .id_salt(("choices", assignment))
+                    .min_scrolled_height(0.)
+                    .max_height(viewport.height())
+                    .auto_shrink([false, false]);
+                // Open on the assigned control, including paddles mapped to
+                // keys far down the keyboard list. Never fight manual scrolling.
+                let list = if opening
+                    && let ChoiceMenu::Gamepad(m) = menu
+                    && let Some(index) = self
+                        .drafts
+                        .get(&d.key)
+                        .and_then(|draft| draft.controller.as_ref())
+                        .and_then(|e| e.assignment_index(m))
+                {
+                    let visible = (viewport.height() / row_height).round() as usize;
+                    let start = index
+                        .saturating_sub(visible / 2)
+                        .min(count.saturating_sub(visible));
+                    list.vertical_scroll_offset(start as f32 * row_height)
+                } else {
+                    list
+                };
+                #[cfg(feature = "visual-fixtures")]
+                let list = if self.capture.is_some()
+                    && assignment.is_some()
+                    && std::env::args().any(|a| a == "--controller-scroll")
+                {
+                    list.vertical_scroll_offset(row_height * 2.53)
+                } else {
+                    list
+                };
+                let list = list.show(&mut body, |u| {
+                    let (_, rows) =
+                        u.allocate_space(vec2(u.available_width(), count as f32 * row_height));
+                    self.choices(u, rows, d, menu);
+                });
+                let view = viewport.intersect(list.inner_rect);
+                let above = list.state.offset.y;
+                let below = list.content_size.y - view.height() - above;
+                choice_fade(&p, view, above, true);
+                choice_fade(&p, view, below, false);
             });
         if ctx.input(|i| {
             i.pointer.any_pressed()
@@ -494,6 +499,12 @@ impl App {
         closing: &mut bool,
     ) {
         let ops: Vec<_> = match menu {
+            ChoiceMenu::Gamepad(menu) => {
+                if let Some(editor) = s.controller.as_mut() {
+                    editor.choices(u, r, menu, choice_height(menu.count()), closing);
+                }
+                return;
+            }
             ChoiceMenu::Sleep => (1..=15).map(|m| Change::Idle(m * 60)).collect(),
             ChoiceMenu::Tracking => [
                 TrackingDistance::Low,
@@ -521,13 +532,12 @@ impl App {
                 }
             })
         });
-        let p = u.painter();
         let val = s.value();
         let height = choice_height(ops.len());
         for (i, op) in ops.into_iter().enumerate() {
             let box_ = at(
                 r.left() + 7.,
-                r.top() + 8. + height * i as f32,
+                r.top() + height * i as f32,
                 r.width() - 14.,
                 height - 2.,
             );
@@ -543,6 +553,7 @@ impl App {
                 _ => unreachable!(),
             };
             let (a, h, press) = hit(u, box_, i, &text_);
+            let p = &choice_painter(u, box_);
             if text
                 .as_ref()
                 .is_some_and(|x| text_.to_lowercase().starts_with(x))
@@ -592,7 +603,7 @@ impl App {
             if selected {
                 glyph(p, box_.right_center() - vec2(18., 0.), 0xe73e, 13., ACC);
             }
-            if a.clicked() && !*closing {
+            if a.clicked() && !*closing && (p.opacity() > 0. || a.has_focus()) {
                 if selected
                     && matches!(op, Change::Light(..))
                     && let Some(current) = lighting::source_change(d, s)
@@ -616,7 +627,32 @@ impl App {
             }
         }
     }
-    fn options(&mut self, u: &Ui, r: Rect) {
+    pub(super) fn options(&mut self, u: &Ui, body: Rect) {
+        let p = u.painter();
+        let w = (body.width() - 16.) / 2.;
+        let card = at(
+            body.left(),
+            body.top() + 62.,
+            w,
+            (body.height() - 62.).min(542.),
+        );
+        let side = card.translate(vec2(w + 16., 0.));
+        title(p, body.left(), body.top() + 22., "Settings", 28., WHITE);
+        if action(
+            u,
+            at(body.right() - 100., body.top(), 100., 40.),
+            "Back",
+            false,
+            true,
+        ) {
+            self.toggle_settings(u.ctx());
+        }
+        for panel in [card, side] {
+            self.pane(p, panel, 24.);
+        }
+        let r = card.shrink(22.);
+        title(p, r.left(), r.top() + 11., "General", 20., WHITE);
+        let r = r.translate(vec2(0., 34.));
         use crate::windows::{startup, synapse};
 
         let p = u.painter();
@@ -662,7 +698,11 @@ impl App {
             );
         }
         p.hline(r.x_range(), y + 71., rule);
-        let y = y + 71.;
+        self.about(u, r.translate(vec2(0., 92.)));
+        let r = side.shrink(22.);
+        let x = r.left();
+        title(p, x, r.top() + 11., "Appearance", 20., WHITE);
+        let y = r.top() + 34.;
         title(p, x, y + 19., "Aurora background", 17., WHITE);
         label(
             p,
@@ -800,27 +840,8 @@ impl App {
             hint,
             ink,
         );
-        p.hline(r.x_range(), y + 313., rule);
-        label(
-            p,
-            x + 176.,
-            y + 345.,
-            concat!(
-                "Emerald ",
-                env!("CARGO_PKG_VERSION"),
-                " · Unaffiliated with Razer"
-            ),
-            13.,
-            MUTED,
-        );
-        if action(
-            u,
-            at(x, y + 326., 152., 38.),
-            "Credits & licenses",
-            false,
-            true,
-        ) {
-            self.open(Overlay::Notices, u.ctx());
+        if !self.modal_error.is_empty() && self.overlay.is_none() {
+            paragraph(p, x, y + 330., r.width(), &self.modal_error, ORANGE);
         }
     }
     fn color(&mut self, u: &mut Ui, r: Rect, d: &Device) {
@@ -879,7 +900,11 @@ impl App {
         ) {
             if let Some(color) = from_hex(&self.entry) {
                 let s = self.drafts.entry(d.key.clone()).or_default();
-                devices::choose_ink(s, self.tab == Tab::Keys, s.light(d).0, color);
+                if let Some(controller) = s.controller.as_mut() {
+                    controller.color(color);
+                } else {
+                    devices::choose_ink(s, self.tab == Tab::Keys, s.light(d).0, color);
+                }
                 self.closing = true;
             } else {
                 self.modal_error = "Enter six hexadecimal digits, such as #76FFC2.".into();
@@ -979,19 +1004,132 @@ fn choice_height(n: usize) -> f32 {
     }
 }
 
-fn choice_viewport(count: usize, row: f32, below: f32, above: f32) -> (bool, f32) {
-    // A partial fifth row hints that the list continues, even before scrolling.
-    let desired = 16. + (count as f32).min(4.5) * row;
-    let down = below >= desired.min(16. + 2. * row) || below >= above;
-    (down, desired.min(if down { below } else { above }).max(1.))
+/// Keep the glass, scroll clip and outside-click test in one coordinate space.
+pub(super) fn choice_layout(
+    anchor: Rect,
+    limits: Rect,
+    count: usize,
+    assignment: bool,
+) -> Option<(Rect, Rect)> {
+    const GAP: f32 = 6.;
+    const PAD: f32 = 8.;
+    let top = if assignment { 52. } else { PAD };
+    let row = choice_height(count);
+    let capacity = |space: f32| {
+        (((space - GAP - top - PAD) / row).floor() as usize)
+            .min(count)
+            .min(5)
+    };
+    let below = capacity(limits.bottom() - anchor.bottom());
+    let above = capacity(anchor.top() - limits.top());
+    let down = below >= above || below >= count.min(if assignment { 4 } else { 2 });
+    let rows = if down { below } else { above };
+    if rows == 0 || !limits.is_positive() {
+        return None;
+    }
+    let height = top + row * rows as f32 + PAD;
+    let y = if down {
+        anchor.bottom() + GAP
+    } else {
+        anchor.top() - GAP - height
+    };
+    let width = anchor.width().min(limits.width());
+    let x = anchor
+        .left()
+        .clamp(limits.left(), (limits.right() - width).max(limits.left()));
+    let panel = at(x, y, width, height);
+    let view = at(x + 2., y + top, width - 4., rows as f32 * row);
+    (limits.contains_rect(panel) && view.is_positive()).then_some((panel, view))
+}
+
+// A wheel or touchpad can settle between two rows. Fade the label and
+// selection together before the viewport reaches the text.
+pub(super) fn choice_painter(u: &Ui, row: Rect) -> Painter {
+    let mut p = u.painter().clone();
+    let visible = row.intersect(u.clip_rect()).height() / row.height();
+    p.multiply_opacity(((visible - 0.76) / 0.24).clamp(0., 1.));
+    p
+}
+
+/// Fade just the scrollable edges. Stay inside the rounded glass rim, and
+/// leave the first and last complete labels fully legible at rest.
+fn choice_fade(p: &Painter, view: Rect, remaining: f32, top: bool) {
+    if remaining <= 0.5 || view.width() < 16. {
+        return;
+    }
+    let mut fade = Mesh::default();
+    let strength = (remaining / 10.).min(1.);
+    for (i, (offset, alpha)) in [(-4., 0.), (0., 112.), (4., 45.), (10., 0.)]
+        .into_iter()
+        .enumerate()
+    {
+        let y = if top {
+            view.top() + offset
+        } else {
+            view.bottom() - offset
+        };
+        let shade = C::from_rgba_unmultiplied(18, 22, 24, (alpha * strength) as u8);
+        fade.colored_vertex(pos2(view.left() + 4., y), shade);
+        fade.colored_vertex(pos2(view.right() - 4., y), shade);
+        if i > 0 {
+            let n = i as u32 * 2;
+            fade.add_triangle(n - 2, n - 1, n);
+            fade.add_triangle(n, n - 1, n + 1);
+        }
+    }
+    p.add(Shape::mesh(fade));
 }
 
 #[test]
-fn long_choices_scroll_below_the_field_when_there_is_room_for_two_rows() {
-    assert_eq!(choice_viewport(15, 31., 250., 500.), (true, 155.5));
-    assert_eq!(choice_viewport(15, 31., 90., 500.), (true, 90.));
-    assert_eq!(choice_viewport(15, 31., 20., 500.), (false, 155.5));
-    assert_eq!(choice_viewport(3, 39., 250., 500.), (true, 133.));
+fn choices_stay_inside_the_card_and_show_whole_rows() {
+    for (count, assignment) in [(3, false), (15, false), (18, true), (84, true)] {
+        for height in [360., 428.5, 540.] {
+            let limits = at(30., 70., 320., height);
+            for y in (0..height as usize - 40).step_by(3) {
+                let anchor = at(38., 70. + y as f32, 300., 40.);
+                let (panel, viewport) = choice_layout(anchor, limits, count, assignment).unwrap();
+                assert!(limits.contains_rect(panel));
+                assert!(!panel.intersects(anchor));
+                assert!(panel.shrink(7.).y_range().contains(viewport.top()));
+                assert!(panel.bottom() - viewport.bottom() >= 8.);
+                assert!(viewport.top() - panel.top() >= if assignment { 52. } else { 8. });
+                assert_eq!(viewport.height() % choice_height(count), 0.);
+            }
+        }
+    }
+}
+
+#[test]
+fn scrolled_labels_clear_both_edges_of_the_list() {
+    let ctx = Context::default();
+    setup(&ctx);
+    let _ = ctx.run(RawInput::default(), |ctx| {
+        CentralPanel::default().show(ctx, |ui| {
+            let view = at(24., 100., 260., 155.);
+            ui.set_clip_rect(view);
+            for offset in 0..31 {
+                let mut visible = 0;
+                for row in 0..6 {
+                    let rect = at(32., view.top() + (31 * row - offset) as f32, 244., 29.);
+                    if choice_painter(ui, rect).opacity() > 0. {
+                        let label = Rect::from_center_size(rect.center(), vec2(120., 16.));
+                        assert!(view.contains_rect(label), "row {row}, offset {offset}");
+                        visible += 1;
+                    }
+                }
+                assert!((4..=5).contains(&visible));
+            }
+        });
+    });
+}
+
+#[test]
+fn ordinary_long_choices_prefer_to_drop_down_with_two_rows() {
+    let limits = at(0., 0., 300., 590.);
+    let anchor = at(0., 460., 300., 40.);
+    let (panel, view) = choice_layout(anchor, limits, 15, false).unwrap();
+    assert!(panel.top() > anchor.bottom());
+    assert_eq!(view.height(), 62.);
 }
 
 #[test]
@@ -1016,7 +1154,7 @@ fn full_lighting_menu_fits_at_minimum_width() {
         draft.edit(Change::Light(Effect::Reactive, [20, 255, 150]));
         let n = d.effects.len();
         assert_eq!(n, 14);
-        let r = at(15., 15., 270., 16. + n as f32 * choice_height(n));
+        let r = at(15., 15., 270., n as f32 * choice_height(n));
         assert!(r.height() < 480.);
         let output = ctx.run(RawInput::default(), |ctx| {
             CentralPanel::default().show(ctx, |u| {
@@ -1083,8 +1221,8 @@ fn click_last_choice(device: &Device, menu: ChoiceMenu, draft: &mut Draft) {
     setup(&ctx);
     let count = menu.count(device);
     let height = choice_height(count);
-    let rect = at(10., 10., 270., 16. + count as f32 * height);
-    let pos = pos2(rect.center().x, rect.bottom() - 8. - height * 0.5);
+    let rect = at(10., 10., 270., count as f32 * height);
+    let pos = pos2(rect.center().x, rect.bottom() - height * 0.5);
     let mut closing = false;
     for pressed in [None, Some(true), Some(false)] {
         let mut input = RawInput::default();

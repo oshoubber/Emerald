@@ -3,6 +3,7 @@ use super::Product;
 use crate::graphics::products::{Board, Headset, Mouse};
 mod accessories;
 mod audio;
+mod controller;
 use std::f32::consts::{FRAC_PI_2 as HALF_PI, PI, TAU};
 type V = [f32; 3];
 
@@ -25,6 +26,7 @@ const MESH: u8 = 8;
 const THUMB_GRIP: u8 = 9;
 const SIDE_MESH: u8 = 10;
 const SCREEN: u8 = 11;
+const INDICATOR: u8 = 12;
 
 fn diff(a: V, b: V) -> V {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
@@ -57,6 +59,7 @@ impl Mesh {
             Product::Soundbar => m.soundbar(),
             Product::Earbuds => m.earbuds(),
             Product::Keypad => m.keypad(),
+            Product::Controller(variant) => m.controller(variant),
             Product::Laptop => m.laptop(),
             Product::Monitor => m.monitor(),
             Product::RoundStand => m.round_stand(),

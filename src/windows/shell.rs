@@ -32,6 +32,9 @@ use windows_sys::Win32::{
 const SUBCLASS_ID: usize = 0;
 const BORDER: f32 = 10.0;
 pub const NAV_WIDTH: f32 = 448.;
+pub fn nav_width(w: f32) -> f32 {
+    NAV_WIDTH.min(w - 486.)
+}
 const CORNER: f32 = 18.0;
 
 #[derive(Clone, Copy)]
@@ -199,8 +202,8 @@ fn client_hit(point: POINT, window: WindowMetrics) -> Option<u32> {
 
     // Match the current egui header's tab strip, Preferences and caption buttons.
     if (23.0..68.0).contains(&y) {
-        let tabs_start = (width - NAV_WIDTH) * 0.5;
-        if (tabs_start..tabs_start + NAV_WIDTH).contains(&x) {
+        let tabs_start = (width - nav_width(width)) * 0.5;
+        if (tabs_start..tabs_start + nav_width(width)).contains(&x) {
             return Some(HTCLIENT);
         }
     }
@@ -208,7 +211,7 @@ fn client_hit(point: POINT, window: WindowMetrics) -> Option<u32> {
         let maximize = from_right > 55.0 && from_right <= 97.0 && window.maximizable;
         return Some(if maximize { HTMAXBUTTON } else { HTCLIENT });
     }
-    if (18.0..56.0).contains(&y) && from_right > 158.0 && from_right <= 198.0 {
+    if (17.0..57.0).contains(&y) && from_right > 158.0 && from_right <= 238.0 {
         return Some(HTCLIENT);
     }
     Some(HTCAPTION)
@@ -512,7 +515,9 @@ mod tests {
                 ((617, 37), HTCLIENT),
                 ((723, 37), HTCLIENT),
                 ((724, 37), HTCAPTION),
-                ((800, 37), HTCAPTION),
+                ((761, 37), HTCAPTION),
+                ((762, 17), HTCLIENT),
+                ((800, 37), HTCLIENT),
                 ((822, 37), HTCLIENT),
                 ((880, 37), HTCLIENT),
                 ((922, 37), HTMAXBUTTON),

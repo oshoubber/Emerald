@@ -1,10 +1,10 @@
 # Emerald device gallery
 
-These five sheets show the 40 preview variants in the current [Windows build](https://github.com/oshoubber/Emerald/actions/workflows/windows-release.yml). Emerald rendered them using simulated devices, with the same cameras, materials and lighting used on the Devices page. Each label is an example of a model that uses that shape.
+These six sheets show 46 preview variants and two additional rear views in the source tree. Emerald rendered them using simulated devices, with the same cameras, materials and lighting used on the Devices page. Each label is an example of a model that uses that shape.
 
 **Looking for a specific feature?** Check the [device and connection table](../lighting-compatibility.md). A shared shape can cover devices with different buttons, lighting zones or control support.
 
-[Keyboards](#keyboards) · [Mice](#mice-and-keypads) · [Audio](#audio) · [Desk](#desk-accessories) · [Other hardware](#displays-speakers-and-more)
+[Keyboards](#keyboards) · [Mice](#mice-and-keypads) · [Audio](#audio) · [Desk](#desk-accessories) · [Other hardware](#displays-speakers-and-more) · [Controllers](#controllers)
 
 ## Keyboards
 
@@ -25,5 +25,9 @@ These five sheets show the 40 preview variants in the current [Windows build](ht
 ## Displays, speakers and more
 
 ![Laptop, monitor, desktop speakers, soundbar, tower, stand, hub and generic accessory previews](hardware.png)
+
+## Controllers
+
+![Wolverine front layouts and two views of the rear paddles](controllers.png)
 
 [Back to Emerald](../../README.md) · [Reproduce these captures](../../REFERENCE.md#device-previews)

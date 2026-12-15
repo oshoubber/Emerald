@@ -3,6 +3,7 @@ in vec3 facing;
 in vec4 wires;
 flat in vec2 surface;
 uniform vec4 lighting; // phase, scale, active button, intensity
+uniform vec3 indicator;
 uniform float density;
 out vec4 outputColor;
 float lines(vec2 uv,float width) {
@@ -89,10 +90,12 @@ void main() {
         // A faint aurora reflected across the display.
         float y=p.z-0.40-0.06*sin(p.x*8.+0.4*t)-0.025*sin(13.*p.x-0.25*t);
         ink=ink*0.31+ice*(0.015+0.23*exp(-51.*y*y)+0.34*exp(-460.*y*y));
+    } else if(mat==12) {
+        ink=indicator;
     }
     if(abs(surface.y-lighting.z)<0.1 && surface.y>0.5) {
         ink+=lighting.w*mint*(0.22+0.49*edge+0.12*primary);
     }
-    if(mat!=2 && mat!=5) ink*=mix(1.,0.68,smoothstep(0.65,1.35,max(max(ink.g,ink.b),ink.r)));
+    if(mat!=2 && mat!=5 && mat!=12) ink*=mix(1.,0.68,smoothstep(0.65,1.35,max(max(ink.g,ink.b),ink.r)));
     outputColor=vec4(min(ink,vec3(1.))*alpha,alpha);
 }

@@ -284,6 +284,11 @@ fn parse_key(key: &str) -> Option<VIRTUAL_KEY> {
     })
 }
 
+static PLAYING: Mutex<()> = Mutex::new(());
+pub fn playing() -> bool {
+    PLAYING.try_lock().is_err()
+}
+
 pub struct MacroRuntime {
     stop_event: Arc<OwnedHandle>,
     worker: Option<JoinHandle<()>>,
@@ -556,7 +561,6 @@ impl<'a> PlayTarget<'a> {
     fn play(&self, entry: &ValidatedMacro) -> Result<(), String> {
         // Keyboard assignments and registered shortcuts use separate workers.
         // Never interleave their chords or enqueue delayed playback.
-        static PLAYING: Mutex<()> = Mutex::new(());
         let _playing = PLAYING
             .try_lock()
             .map_err(|_| "Another macro is playing.")?;

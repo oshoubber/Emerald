@@ -1,5 +1,5 @@
 #Requires -Version 7.0
-param([switch]$ApplyWaveDefaults,[switch]$SaveWaveProfile,[switch]$StartInTray)
+param([switch]$ApplyWaveDefaults,[switch]$SaveWaveProfile,[switch]$StartInTray,[switch]$StageOnly)
 $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 try {
@@ -15,6 +15,12 @@ try {
     if ($LASTEXITCODE) { throw 'Emerald tests failed.' }
     cargo build --locked --offline --release --target-dir target
     if ($LASTEXITCODE) { throw 'Emerald build failed.' }
+    if ($StageOnly) {
+        New-Item -ItemType Directory -Path target/staged -Force | Out-Null
+        Copy-Item -LiteralPath target/release/Emerald.exe -Destination target/staged/Emerald.exe -Force
+        Get-FileHash target/staged/Emerald.exe
+        return
+    }
     New-Item -ItemType Directory -Path dist -Force | Out-Null
     $exe = Join-Path $PSScriptRoot 'dist/Emerald.exe'
     $stage = Join-Path $target 'Emerald.update'

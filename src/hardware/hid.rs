@@ -663,6 +663,58 @@ fn wide_string(data: &[u16]) -> String {
     String::from_utf16_lossy(&data[..length])
 }
 
+// Xbox drivers can expose only an XInput interface. Read present USB instance
+// IDs on the existing inventory pass. Never open an Xbox endpoint or driver.
+pub(super) fn usb_controllers() -> Vec<(String, u16)> {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+        CM_GETIDLIST_FILTER_ENUMERATOR, CM_GETIDLIST_FILTER_PRESENT, CM_Get_Device_ID_List_SizeW,
+        CM_Get_Device_ID_ListW,
+    };
+    let flags = CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT;
+    let usb = windows_sys::w!("USB");
+    let mut count = 0;
+    if unsafe { CM_Get_Device_ID_List_SizeW(&mut count, usb, flags) } != CR_SUCCESS || count == 0 {
+        return Vec::new();
+    }
+    let mut ids = vec![0u16; count as usize];
+    if unsafe { CM_Get_Device_ID_ListW(usb, ids.as_mut_ptr(), count, flags) } != CR_SUCCESS {
+        return Vec::new();
+    }
+    ids.split(|&c| c == 0)
+        .take_while(|s| !s.is_empty())
+        .filter_map(|id| {
+            let key = String::from_utf16_lossy(id).to_ascii_lowercase();
+            let pid = controller_pid(&key)?;
+            Some((key, pid))
+        })
+        .collect()
+}
+
+fn controller_pid(id: &str) -> Option<u16> {
+    let (model, instance) = id.strip_prefix(r"usb\vid_1532&pid_")?.split_once('\\')?;
+    if model.len() != 4 || instance.is_empty() {
+        return None;
+    }
+    let pid = u16::from_str_radix(model, 16).ok()?;
+    super::catalog::lookup(pid)?
+        .name
+        .starts_with("Razer Wolverine ")
+        .then_some(pid)
+}
+
+#[test]
+fn usb_fallback_only_accepts_known_controller_parents() {
+    assert_eq!(controller_pid(r"usb\vid_1532&pid_0a4c\test"), Some(0x0a4c));
+    for id in [
+        r"usb\vid_1532&pid_0a4c&mi_01\test",
+        r"usb\vid_1532&pid_0a24\test",
+        r"usb\vid_045e&pid_0a4c\test",
+        r"usb\vid_1532&pid_ffff\test",
+    ] {
+        assert_eq!(controller_pid(id), None);
+    }
+}
+
 fn razer_product(path: &str) -> Option<u16> {
     if hex_field(path, "vid_", 4) == Some(VENDOR) {
         return hex_field(path, "pid_", 4);

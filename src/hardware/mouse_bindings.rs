@@ -238,7 +238,7 @@ pub fn key_name(key: u8) -> String {
     }
 }
 
-fn chord(mods: u8, key: u8) -> String {
+pub(crate) fn chord(mods: u8, key: u8) -> String {
     let mut parts: Vec<_> = [
         "Ctrl", "Shift", "Alt", "Win", "R Ctrl", "R Shift", "R Alt", "R Win",
     ]

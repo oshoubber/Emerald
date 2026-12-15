@@ -99,10 +99,16 @@ impl eframe::App for App {
 
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         let now = ctx.input(|i| i.time);
+        if self.updates.exiting {
+            if ctx.input(|i| i.viewport().close_requested()) {
+                tray::cancel_close(false);
+            }
+            return;
+        }
         self.events(ctx, now);
         self.poll_macro_capture(ctx);
         if ctx.input(|i| i.viewport().close_requested()) {
-            if tray::cancel_close(self.writing) {
+            if tray::cancel_close(self.writing || (!self.snapshot_mode && self.updates.busy())) {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             } else {
                 return;
@@ -110,13 +116,18 @@ impl eframe::App for App {
         }
         if tray::background() {
             self.complete_lighting_preflight(ctx);
-            tray::set_writing(self.writing);
+            tray::set_writing(self.writing || self.updates.busy());
             return;
         }
         tray::frame();
+        self.poll_updates(ctx);
+        if self.updates.exiting {
+            return;
+        }
         self.sync_preview(frame);
         self.reduced = self.sys_reduce;
-        let symbol = self.page == Page::Devices
+        let symbol = !self.settings
+            && self.page == Page::Devices
             && !matches!(self.tab, Tab::Keys | Tab::Customize)
             && !self.device.is_empty();
         // Short, opt-in draw test. No synthetic user input or persistent setting.
@@ -178,7 +189,10 @@ impl eframe::App for App {
             let body =
                 Rect::from_center_size(r.center() + vec2(0., 37.), vec2(w.max(824.), h.max(485.)));
             let mut content = u.new_child(UiBuilder::new().id_salt(self.page).max_rect(body));
-            if self.page == Page::Devices {
+            if self.settings {
+                self.fade(&mut content, now);
+                self.options(&content, body);
+            } else if self.page == Page::Devices {
                 self.devices_panel(&mut content, body, now);
             } else if self.page == Page::Studio {
                 self.fade(&mut content, now);
@@ -192,6 +206,7 @@ impl eframe::App for App {
             }
         });
         self.overlay_panel(ctx);
+        self.update_dialog(ctx);
         self.complete_lighting_preflight(ctx);
         // Preview every frame. Commit the final finish once, after dragging.
         if self.glass_preview.is_some() && !ctx.input(|i| i.pointer.any_down()) {
@@ -218,12 +233,14 @@ impl eframe::App for App {
             stage.clip_window(&p, rect, radius);
         }
         crate::windows::shell::set_caption_state(
-            self.overlay
-                .as_ref()
-                .is_some_and(|m| !matches!(m, Overlay::Choices(..))),
+            self.updates.modal()
+                || self
+                    .overlay
+                    .as_ref()
+                    .is_some_and(|m| !matches!(m, Overlay::Choices(..))),
             ctx.zoom_factor(),
         );
-        tray::set_writing(self.writing);
+        tray::set_writing(self.writing || self.updates.busy());
         // Save a frame from the actual renderer for local verification only on request.
         if let Some(path) = self.capture.clone() {
             #[cfg(feature = "visual-fixtures")]

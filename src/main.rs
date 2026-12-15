@@ -16,7 +16,12 @@ fn window_icon() -> egui::IconData {
     eframe::icon_data::from_png_bytes(include_bytes!("../assets/emerald.png"))
         .expect("compiled Emerald icon")
 }
+mod updater;
 fn main() -> eframe::Result {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--install-update")) {
+        let result = updater::handoff::helper(&std::env::args().collect::<Vec<_>>());
+        std::process::exit(i32::from(result.is_err()));
+    }
     // The elevated helper never opens the UI or starts device streams.
     if let Some(pause) = windows::razer_services::helper_request() {
         std::process::exit(windows::razer_services::change(pause));
@@ -49,7 +54,7 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
-    let snapshot = std::env::var_os("EMERALD_SNAPSHOT").is_some();
+    let snapshot = std::env::var_os("EMERALD_SNAPSHOT").is_some() || app::controller_demo();
     let start_hidden = !snapshot && std::env::args_os().any(|a| a == windows::startup::TRAY_ARG);
     let instance = if snapshot {
         None

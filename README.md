@@ -4,11 +4,13 @@
 
 Adjust sensitivity, map buttons, layer lighting effects and switch your whole desk between profiles. Emerald runs as one portable executable and keeps your settings on your PC.
 
-[Download v0.3.1 for Windows x64](https://github.com/oshoubber/Emerald/releases/tag/v0.3.1) · [Check your device](docs/lighting-compatibility.md) · [Browse all 40 previews](docs/gallery/README.md)
+[Download v0.4.0 for Windows x64](https://github.com/oshoubber/Emerald/releases/tag/v0.4.0) · [Check your device](docs/lighting-compatibility.md) · [Browse all 46 previews](docs/gallery/README.md)
 
 ![Emerald showing a Basilisk V3 Pro in Customize with the wheel click highlighted on the 3D button map](docs/devices.png)
 
-**New in v0.3.1** · [Record and edit macros](REFERENCE.md#recording-a-macro), browse expanded device previews and manage profiles in a simpler layout.
+**New in v0.4.0** · [Signed in-app updates](docs/updates.md) and experimental controls for the wired Wolverine V3 Pro for Xbox. If you use v0.3.1 or earlier, download this release manually once. Future updates appear beside Settings.
+
+Try [Wolverine V3 Pro controls](docs/wolverine.md) with the interactive 3D model. The wired Xbox model has experimental support for onboard profiles, assignments, tuning and lighting. [Other Wolverines](docs/gallery/README.md#controllers) have a visual button map.
 
 ## 🧭 Inside the app
 
@@ -25,11 +27,12 @@ Adjust sensitivity, map buttons, layer lighting effects and switch your whole de
 
 [Look up your exact model and connection](docs/lighting-compatibility.md). A cable and a wireless receiver can expose different controls for the same device.
 
-| Coverage across 283 catalog product IDs | What Emerald implements |
+| Coverage across 294 catalog product IDs | What Emerald implements |
 | --- | --- |
 | **73 with lighting** | Effects and brightness on compatible connections. Some devices also have dedicated controls. |
 | **7 with experimental mouse controls** | DPI, polling rate and sleep settings on selected Viper and DeathAdder connections. |
-| **203 with previews only** | A device preview and connection information. These IDs have no editable hardware settings yet. |
+| **1 experimental controller** | Wolverine V3 Pro for Xbox over USB in PC mode. Physical testing is pending. |
+| **213 with previews only** | A device preview and connection information. These IDs have no editable hardware settings yet. |
 
 The Seiren V3 Chroma has a dedicated microphone and lighting implementation outside this catalog. These counts describe the code, and physical testing covers the seven models below.
 
@@ -72,9 +75,10 @@ The tray and preview figures come from separate short runs. Actual usage depends
 
 ## 🚀 Getting started
 
-1. Exit Synapse from the tray to avoid conflicts, then run `Emerald.exe`. To update, exit Emerald from its tray menu and replace the executable. Your profiles and scenes are stored separately.
+1. Exit Synapse from the tray to avoid conflicts, then run `Emerald.exe` from a writable folder. Profiles and scenes are stored separately.
 2. Choose a device and try a quick effect under **Lighting**. Use **Apply to all** to share it with compatible devices. Keep Emerald open or in the tray for software effects.
-3. To launch automatically, enable **Start with Windows** in Preferences. The optional **Pause Razer services** setting affects all Windows users and persists across restarts. [How to restore services](REFERENCE.md#running-emerald)
+3. To launch automatically, enable **Start with Windows** in Settings. The optional **Pause Razer services** setting affects all Windows users and persists across restarts. [How to restore services](REFERENCE.md#running-emerald)
+4. **Settings → About Emerald** checks GitHub daily. You can turn this off or check manually. When an update is available, click the header arrow to verify, install and restart. Builds through v0.3.1 need [one manual upgrade](docs/updates.md).
 
 ## 🤝 Help expand support
 

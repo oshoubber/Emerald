@@ -1,12 +1,17 @@
 use super::*;
 use crate::graphics::hologram::{Orbit, Scene as Preview, View as Camera};
 use crate::graphics::products::Product;
+#[path = "controller_map.rs"]
+mod controller_map;
+#[path = "controller_panel.rs"]
+mod controller_panel;
 #[path = "keyboard.rs"]
 mod keyboard_ui;
 #[path = "microphone.rs"]
 mod microphone;
 #[path = "mouse_customize.rs"]
 mod mouse_customize;
+pub(super) use mouse_customize::layer_buttons;
 
 struct Layout {
     rail: Rect,
@@ -186,10 +191,23 @@ impl App {
         if !tabs.iter().any(|&(tab, _)| tab == self.tab) {
             self.tab = tabs.first().map_or(Tab::Light, |&(tab, _)| tab);
         }
-        if d.basilisk() && matches!(self.tab, Tab::Mouse | Tab::Customize) {
+        if d.pid == gamepad::PID {
+            let profile = draft.controller.get_or_insert_with(|| {
+                Box::new(gamepad::Editor::new(
+                    self.isolated_capture,
+                    self.prefs
+                        .controller_motors
+                        .get(&d.key)
+                        .copied()
+                        .unwrap_or_default(),
+                ))
+            });
+            profile.poll(self, &d, u.ctx());
+            layout.inspector.max.y += 48. * layout.height;
+        } else if d.basilisk() && matches!(self.tab, Tab::Mouse | Tab::Customize) {
             layout.inspector.max.y += 54. * layout.height;
         }
-        if !tabs.is_empty() && self.tab == Tab::Light {
+        if d.pid != gamepad::PID && !tabs.is_empty() && self.tab == Tab::Light {
             let state = draft.value();
             let extra = state.studio.is_some()
                 || matches!(
@@ -223,7 +241,14 @@ impl App {
         let popup_open = detail.memory(|m| m.any_popup_open());
         self.device_stage(&mut detail, &layout, &d, &mut draft);
         self.device_badges(&detail, &layout, &d, &draft);
-        self.device_inspector(&mut detail, &layout, &d, &mut draft, &tabs);
+        if d.pid == gamepad::PID {
+            self.device_inspector(&mut detail, &layout, &d, &mut draft, &tabs);
+            self.drafts.insert(d.key.clone(), draft);
+            return;
+        }
+        if self.hologram.is_none() || !matches!(Product::identify(&d), Product::Controller(_)) {
+            self.device_inspector(&mut detail, &layout, &d, &mut draft, &tabs);
+        }
         if !tabs.is_empty() {
             let height = (36. * layout.scale).max(30.);
             let save = at(
@@ -428,7 +453,12 @@ impl App {
         };
         let font = bold((14. * s).max(12.));
         let interface = shortened(p, interface, 134. * s, font.clone());
-        let battery = draft.live.battery.map(|value| {
+        let battery_level = draft
+            .controller
+            .as_ref()
+            .and_then(|e| e.profile.as_ref()?.battery)
+            .or(draft.live.battery);
+        let battery = battery_level.map(|value| {
             if draft.live.charging == Some(true) {
                 format!("{value}% charging")
             } else {
@@ -458,7 +488,7 @@ impl App {
         );
         title(p, x + 22. * z, center.y, &interface, font.size, MUTED);
         x += connection_w;
-        if let (Some(text), Some(level)) = (battery, draft.live.battery) {
+        if let (Some(text), Some(level)) = (battery, battery_level) {
             let ink = if level <= 20 && draft.live.charging != Some(true) {
                 ORANGE
             } else {
@@ -523,7 +553,13 @@ impl App {
                 && let Some(spatial) = mouse_customize::layer_buttons(
                     self,
                     u,
-                    layout.preview_selector(),
+                    layout
+                        .preview_selector()
+                        .translate(if draft.controller.is_some() {
+                            vec2(93. * s.max(0.85), 0.)
+                        } else {
+                            Vec2::ZERO
+                        }),
                     "Device preview",
                     ["2D", "3D"],
                     !self.prefs.flat_preview,
@@ -543,21 +579,46 @@ impl App {
                 let wide = model.wide();
                 let floor = point + vec2(0., if wide { 155. } else { 172. } * s);
                 if self.prefs.flat_preview {
-                    let (view, size) = Camera::still(model);
+                    let (mut view, size) = Camera::still(model);
                     glow(p, point, 231. * s, 205. * s, ICE.gamma_multiply(0.14));
                     glow(p, floor, 171. * s, 21. * s, ACC.gamma_multiply(0.15));
                     crate::graphics::sparkles::draw(p, floor, s, self.phase);
+                    let area = Rect::from_center_size(point, size * s);
+                    let highlight = if let Product::Controller(style) = model {
+                        let response =
+                            u.interact(area, u.id().with("flat-controller"), Sense::click());
+                        self.controller_map(
+                            u,
+                            layout,
+                            style,
+                            &mut view,
+                            &response,
+                            draft.controller.as_deref_mut(),
+                        )
+                        .map(|(key, amount)| (key.anchor(style), key.radius(), amount))
+                    } else {
+                        None
+                    };
                     renderer.draw(
                         p,
-                        Rect::from_center_size(point, size * s),
+                        area,
                         Preview {
                             model,
                             still: true,
                             view,
                             phase: 0.,
+                            indicator: draft.controller.as_deref().and_then(|e| e.indicator(0.25)),
                             emphasis: (0, 0.),
                         },
                     );
+                    // Paint above the cached still without rebuilding the mesh on hover.
+                    if let Some((anchor, radius, amount)) = highlight {
+                        p.circle_stroke(
+                            point + view.project(anchor) * s,
+                            view.zoom * (radius + 1.6) * s,
+                            Stroke::new(1.7 * s, MINT.gamma_multiply(amount)),
+                        );
+                    }
                     return;
                 }
                 let mut camera = Camera::hero(model);
@@ -576,7 +637,11 @@ impl App {
                     .interact(
                         area.shrink2(vec2(44., 38.) * s),
                         u.id().with(("orbit", d.pid)),
-                        Sense::drag(),
+                        if matches!(model, Product::Controller(_)) {
+                            Sense::click_and_drag()
+                        } else {
+                            Sense::drag()
+                        },
                     )
                     .on_hover_cursor(CursorIcon::Grab);
                 if response.dragged() {
@@ -605,9 +670,34 @@ impl App {
                     camera.rotation[2] += orbit;
                 }
                 camera.rotation[1] += (0.6 * time).sin() * 0.06;
-                camera.fit_wide(model);
-                camera.zoom *= s;
+                #[cfg(feature = "visual-fixtures")]
+                if self.snapshot_mode && std::env::args().any(|a| a == "--controller-edge") {
+                    camera.rotation = [0., -1.19, 0.];
+                }
+                #[cfg(feature = "visual-fixtures")]
+                if self.snapshot_mode && std::env::args().any(|a| a == "--controller-side") {
+                    camera.rotation = [0., 0., 1.38];
+                }
+                #[cfg(feature = "visual-fixtures")]
+                if self.snapshot_mode && std::env::args().any(|a| a == "--controller-buttons") {
+                    camera.rotation = [0.12, 0.48, -1.2];
+                }
                 camera.lift = (time * 1.38).sin() * 5. * s;
+                let emphasis = if let Product::Controller(style) = model {
+                    self.controller_map(
+                        u,
+                        layout,
+                        style,
+                        &mut camera,
+                        &response,
+                        draft.controller.as_deref_mut(),
+                    )
+                    .map_or((0, 0.), |(key, amount)| (key as u8, amount * 1.65))
+                } else {
+                    camera.fit_wide(model);
+                    camera.zoom *= s;
+                    (0, 0.)
+                };
                 let pos = point + vec2(0., camera.lift);
                 glow(p, pos, 231. * s, 205. * s, ICE.gamma_multiply(0.14));
                 glow(p, floor, 171. * s, 21. * s, ACC.gamma_multiply(0.15));
@@ -620,7 +710,11 @@ impl App {
                         still: false,
                         view: camera,
                         phase: time,
-                        emphasis: (0, 0.),
+                        indicator: draft
+                            .controller
+                            .as_deref()
+                            .and_then(|e| e.indicator(if self.reduced { 0.25 } else { time })),
+                        emphasis,
                     },
                 );
                 return;
@@ -730,6 +824,12 @@ impl App {
         let h = layout.height;
         let p = u.painter().clone();
         self.pane(&p, r, 32. * s);
+        // The popup lives on a foreground layer. Keep it inside this frame's
+        // animated inspector, with the controller tab strip still visible.
+        self.choice_bounds = r.shrink2(vec2(0., 10. * h));
+        if d.pid == gamepad::PID {
+            self.choice_bounds.min.y = r.top() + 78. * h;
+        }
         if tabs.len() == 1 {
             let x = layout.row(0.).left();
             let y = r.top() + 50. * h;
@@ -810,6 +910,10 @@ impl App {
         }
 
         let mut contents = u.new_child(UiBuilder::new().id_salt(self.tab).max_rect(r));
+        if let Some(editor) = draft.controller.as_mut() {
+            self.controller_panel(&mut contents, layout, d, editor);
+            return;
+        }
         match self.tab {
             Tab::Customize if d.basilisk() => self.mouse_controls(&mut contents, layout, d, draft),
             Tab::Customize if d.blackwidow() => {
@@ -1630,6 +1734,13 @@ impl Tab {
 }
 
 fn available_tabs(d: &Device) -> Vec<(Tab, &'static str)> {
+    if d.pid == gamepad::PID {
+        return vec![
+            (Tab::Mouse, "Performance"),
+            (Tab::Customize, "Customize"),
+            (Tab::Light, "Lighting"),
+        ];
+    }
     let mut tabs = Vec::with_capacity(3);
     if d.seiren() {
         tabs.push((Tab::Audio, "Audio"));

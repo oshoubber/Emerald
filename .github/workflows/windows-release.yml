@@ -56,20 +56,47 @@ jobs:
   release:
     if: github.ref_type == 'tag'
     needs: build
+    concurrency: emerald-windows-publish
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: Emerald-Windows-x64
+          path: dist
+      - name: Require a newer stable release
+        if: "!contains(github.ref_name, '-') && github.ref_name != 'v0.2.0'"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          [[ "$latest" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$latest" == "$GITHUB_REF_NAME" ]] || [[ $(printf '%s\n' "$latest" "$GITHUB_REF_NAME" | sort -V | tail -1) != "$GITHUB_REF_NAME" ]]; then
+            echo "Stable releases must be newer than $latest." >&2
+            exit 1
+          fi
+      - name: Sign portable update metadata
+        if: "!contains(github.ref_name, '-') && github.ref_name != 'v0.2.0'"
+        env:
+          EMERALD_UPDATE_KEY: ${{ secrets.EMERALD_UPDATE_KEY }}
+        run: node scripts/sign-update.mjs "$GITHUB_REF_NAME"
       - name: Publish the tested executable
+        working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum Emerald.exe > Emerald.exe.sha256
           flags=()
-          if [[ "$GITHUB_REF_NAME" == *-* || "$GITHUB_REF_NAME" == v0.2.0 ]]; then flags+=(--prerelease); fi
+          assets=()
+          if [[ "$GITHUB_REF_NAME" == *-* || "$GITHUB_REF_NAME" == v0.2.0 ]]; then
+            flags+=(--prerelease)
+          else
+            assets+=(update.json update.json.sig)
+          fi
           if [[ -f notes.md ]]; then flags+=(--notes-file notes.md); else flags+=(--generate-notes); fi
-          gh release create "$GITHUB_REF_NAME" Emerald.exe Emerald.exe.sha256 --repo "$GITHUB_REPOSITORY" \
+          gh release create "$GITHUB_REF_NAME" Emerald.exe Emerald.exe.sha256 "${assets[@]}" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --title "Emerald $GITHUB_REF_NAME" "${flags[@]}"

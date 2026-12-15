@@ -37,6 +37,7 @@ impl Product {
             Soundbar => [394., 72., 68.],
             Earbuds => [128., 60., 87.],
             Keypad => [154., 202., 60.],
+            Controller(_) => [162., 110., 68.],
             Laptop => [360., 274., 244.],
             LaptopStand => [286., 202., 80.],
             Hub => [180., 88., 38.],
@@ -58,6 +59,7 @@ impl View {
     pub fn still(model: Product) -> (Self, Vec2) {
         let (tilt, zoom, size) = match model {
             Product::BASILISK => (0., 2.32, vec2(224., 326.)),
+            Product::Controller(_) => (0., 2.64, vec2(456., 316.)),
             Product::Keyboard(layout) => (0., (520. / layout.width()).min(1.55), vec2(550., 290.)),
             Product::Dock => (0., 2.86, vec2(222., 314.)),
             Product::Stand => (1.34, 1.12, vec2(174., 324.)),
@@ -113,6 +115,7 @@ impl View {
             Product::Soundbar => (33., [0., 1.09, 0.], 1.25),
             Product::Earbuds => (42., [-0.21, 0.82, 0.16], 2.05),
             Product::Keypad => (26., [-0.22, 0.67, 0.16], 1.36),
+            Product::Controller(_) => (0., [-0.12, 0.31, 0.12], 2.65),
             Product::Laptop => (106., [0., 1.09, 0.], 1.02),
             Product::LaptopStand => (38., [-0.3, 0.74, 0.1], 1.42),
             Product::Hub => (18., [-0.39, 0.98, 0.19], 2.34),
@@ -199,6 +202,7 @@ pub struct Scene {
     pub view: View,
     pub phase: f32,
     pub emphasis: (u8, f32),
+    pub indicator: Option<[u8; 3]>,
 }
 
 impl Scene {
@@ -226,6 +230,7 @@ fn cached_motion_never_delays_rotation_or_assignments() {
         view: View::hero(Product::BASILISK),
         phase: 1.,
         emphasis: (0, 0.),
+        indicator: None,
     };
     let mut next = Scene {
         phase: 1. + 1. / 240.,
@@ -298,6 +303,7 @@ struct Pipeline {
     origin: Option<glow::UniformLocation>,
     projection: Option<glow::UniformLocation>,
     lighting: Option<glow::UniformLocation>,
+    indicator: Option<glow::UniformLocation>,
     density: Option<glow::UniformLocation>,
     bounds: Option<glow::UniformLocation>,
     finish: Option<glow::UniformLocation>,
@@ -380,6 +386,7 @@ impl Renderer {
                 origin: gl.get_uniform_location(surface, "origin"),
                 projection: gl.get_uniform_location(surface, "projection"),
                 lighting: gl.get_uniform_location(surface, "lighting"),
+                indicator: gl.get_uniform_location(surface, "indicator"),
                 density: gl.get_uniform_location(surface, "density"),
                 bounds: gl.get_uniform_location(composite, "bounds"),
                 finish: gl.get_uniform_location(composite, "finish"),
@@ -611,6 +618,13 @@ impl Pipeline {
                     scene.emphasis.1,
                 );
                 gl.uniform_1_f32(self.density.as_ref(), density);
+                if let Product::Controller(_) = scene.model {
+                    let [r, g, b] = scene
+                        .indicator
+                        .unwrap_or([95, 232, 255])
+                        .map(|v| v as f32 / 255.);
+                    gl.uniform_3_f32(self.indicator.as_ref(), r, g, b);
+                }
                 gl.draw_elements(glow::TRIANGLES, self.count, glow::UNSIGNED_INT, 0);
                 gl.disable(glow::DEPTH_TEST);
                 if let Some(aa) = coverage {
