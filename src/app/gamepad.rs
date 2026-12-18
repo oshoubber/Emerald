@@ -410,6 +410,9 @@ impl Editor {
         if self.profile.is_none() && self.error.is_none() && !self.busy() {
             self.start(d, ctx, Request::Load);
         }
+        self.poll_pending(ctx);
+    }
+    pub(super) fn poll_pending(&mut self, ctx: &Context) {
         let Some(work) = &self.work else { return };
         let loading = work.loading;
         let pulse = work.pulse;

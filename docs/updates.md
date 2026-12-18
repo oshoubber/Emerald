@@ -6,7 +6,7 @@ If you have v0.3.1 or earlier, exit Emerald from its tray menu and download the 
 
 **Settings → About Emerald** shows the running version. A worker checks the latest GitHub release at startup if the previous successful check is at least 24 hours old, then daily while running. Offline checks retry silently after 5 to 60 minutes. Turn off **Check for updates daily** to use **Check for updates** manually. GitHub receives a standard HTTPS request with an Emerald user agent. Emerald sends no profile or device data.
 
-Click the download arrow beside Settings or **Update available** in About. Finish pending edits, recording and device changes first. Emerald verifies the download, exits through its tray host and opens the updated app at the same path. Live effects can pause while it restarts. Keyboard interception still requires a new opt-in.
+Click the download arrow beside Settings or **Update available** in About. Save pending edits and finish recording or playing macros first. If a device is busy, Emerald waits and continues automatically. You can cancel the wait before the download starts. Emerald verifies the download, exits through its tray host and opens the updated app at the same path. Live effects can pause while it restarts. Keyboard interception still requires a new opt-in.
 
 Profiles and scenes stay in `%LOCALAPPDATA%\Emerald Devices\preferences.json`. Only the check preference, timestamp and offered version go into the adjacent `updates.json`.
 

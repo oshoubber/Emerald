@@ -72,6 +72,16 @@ impl App {
             }
             return;
         }
+        if self.updates.view.phase == Phase::Restarting && !self.updates.exiting {
+            // Hold the handoff past its 280 ms grace period. Release it only once
+            // the updater has actually waited, without simulating a second click.
+            static DRAINED: AtomicBool = AtomicBool::new(false);
+            if self.updates.waiting_for_device {
+                DRAINED.store(true, Ordering::Relaxed);
+            }
+            self.busy = !DRAINED.load(Ordering::Relaxed);
+            return;
+        }
         if let Phase::Failed(ref msg)=self.updates.view.phase {
             std::fs::write(dir.join("result"),msg).unwrap();
             crate::windows::tray::exit_for_update(ctx);
@@ -81,20 +91,18 @@ impl App {
                 crate::windows::tray::exercise_tray();
                 return;
             }
-            self.writing=true;
-            self.begin_update(ctx);
-            assert!(self.updates.blocked.is_some());
-            self.writing=false;
+            if self.updates.waiting_for_device {
+                assert!(self.updates.blocked.is_none());
+                self.writing=false;
+                return;
+            }
             self.glass_preview=Some(45);
             self.begin_update(ctx);
             assert!(self.updates.blocked.is_some());
             self.glass_preview=None;
+            self.writing=true;
             self.begin_update(ctx);
-            if let Some(msg)=self.updates.blocked {
-                std::fs::write(dir.join("result"),msg).unwrap();
-                crate::windows::tray::exit_for_update(ctx);
-            }
-            self.begin_update(ctx);
+            assert!(self.updates.waiting_for_device && self.updates.blocked.is_none());
         }
     }
 }

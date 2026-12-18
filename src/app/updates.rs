@@ -14,9 +14,18 @@ pub(super) struct Updates {
     restart_at: Option<std::time::Instant>,
     pub(super) exiting: bool,
     blocked: Option<&'static str>,
+    waiting_for_device: bool,
     focus: Option<Id>,
 }
 impl Updates {
+    fn wait_for_device(&mut self, ctx: &Context, active: bool) -> bool {
+        self.waiting_for_device = active;
+        if active {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        active
+    }
+
     pub(super) fn new(ctx: &Context, isolated: bool) -> Self {
         let mut updates = Self::default();
         updates.view.automatic = true;
@@ -43,7 +52,7 @@ impl Updates {
         updates
     }
     pub(super) fn busy(&self) -> bool {
-        self.view.phase.busy()
+        self.waiting_for_device || self.view.phase.busy()
     }
     pub(super) fn modal(&self) -> bool {
         self.busy() || self.blocked.is_some() || matches!(self.view.phase, Phase::Failed(_))
@@ -73,19 +82,24 @@ impl Updates {
     }
 }
 impl App {
+    fn device_operation_active(&self) -> bool {
+        self.writing
+            || self.busy
+            || !self.applying.is_empty()
+            || self
+                .drafts
+                .values()
+                .filter_map(|d| d.controller.as_deref())
+                .any(gamepad::Editor::busy)
+            || self.razer_services.changing.is_some()
+    }
+
     fn restart_blocker(&self) -> Option<&'static str> {
         let controller = || self.drafts.values().filter_map(|d| d.controller.as_deref());
         if self.read_only {
             Some("Restore access to your preferences before updating.")
         } else if self.editor.recording() || macros::playing() {
             Some("Finish recording or playing your macro before updating.")
-        } else if self.writing
-            || self.busy
-            || !self.applying.is_empty()
-            || controller().any(gamepad::Editor::busy)
-            || self.razer_services.changing.is_some()
-        {
-            Some("Wait for the current device operation to finish, then retry.")
         } else if self.overlay.is_some()
             || self.glass_preview.is_some()
             || self.studio.unsaved()
@@ -105,6 +119,16 @@ impl App {
         }
         if !self.updates.modal() {
             self.updates.focus = ctx.memory(|m| m.focused());
+        }
+        self.continue_update(ctx);
+    }
+    fn continue_update(&mut self, ctx: &Context) {
+        self.updates.blocked = None;
+        if self
+            .updates
+            .wait_for_device(ctx, self.device_operation_active())
+        {
+            return;
         }
         self.updates.blocked = self.restart_blocker();
         if self.updates.blocked.is_none() {
@@ -128,8 +152,29 @@ impl App {
             return;
         }
         if self.updates.changed.swap(false, Ordering::Acquire) {
+            // If the staged update expired, surface the failure instead of downloading again.
+            if self.updates.view.phase == Phase::Restarting {
+                self.updates.waiting_for_device = false;
+            }
             self.updates.view = host.view.lock().unwrap().clone();
             self.updates.restart_at = None;
+        }
+        if self.updates.waiting_for_device {
+            // The owning panels may be hidden while the update dialog is open.
+            for editor in self
+                .drafts
+                .values_mut()
+                .filter_map(|d| d.controller.as_deref_mut())
+            {
+                editor.poll_pending(ctx);
+            }
+            if self.razer_services.changing.is_some() {
+                self.razer_services.refresh(ctx);
+            }
+        }
+        if self.updates.waiting_for_device && self.updates.view.phase != Phase::Restarting {
+            self.continue_update(ctx);
+            return;
         }
         if self.updates.view.phase == Phase::Restarting {
             let now = std::time::Instant::now();
@@ -141,6 +186,15 @@ impl App {
                 ctx.request_repaint_after(at - now);
                 return;
             }
+            if self
+                .updates
+                .wait_for_device(ctx, self.device_operation_active())
+            {
+                return;
+            }
+            let Some((host, _)) = &self.updates.worker else {
+                return;
+            };
             if let Some(reason) = self.restart_blocker() {
                 host.fail(reason.into());
             } else if let Err(e) = host.install() {
@@ -309,12 +363,13 @@ impl App {
             return;
         }
         let phase = self.updates.view.phase.clone();
+        let waiting = self.updates.waiting_for_device;
         let message = self
             .updates
             .blocked
             .map(str::to_owned)
             .or_else(|| match &phase {
-                Phase::Failed(s) => Some(s.clone()),
+                Phase::Failed(s) if !waiting => Some(s.clone()),
                 _ => None,
             });
         let mut close = false;
@@ -324,8 +379,16 @@ impl App {
             .frame(Frame::NONE)
             .backdrop_color(C::from_black_alpha(152))
             .show(ctx, |u| {
-                let (_, r) =
-                    u.allocate_space(vec2(424., if message.is_some() { 222. } else { 170. }));
+                let (_, r) = u.allocate_space(vec2(
+                    424.,
+                    if message.is_some() {
+                        222.
+                    } else if waiting {
+                        202.
+                    } else {
+                        170.
+                    },
+                ));
                 let p = u.painter();
                 self.pane(p, r, 22.);
                 p.rect_filled(r.shrink(1.), 21., C::from_black_alpha(160));
@@ -370,12 +433,22 @@ impl App {
                     );
                 } else {
                     let status = match phase {
+                        _ if waiting => "Waiting for your device…",
                         Phase::Verifying => "Verifying",
                         Phase::Installing => "Installing",
                         Phase::Restarting => "Restarting",
                         _ => "Downloading",
                     };
                     title(p, x, y + 62., status, 16., WHITE);
+                    if waiting && phase != Phase::Restarting {
+                        close = action(
+                            u,
+                            at(r.right() - 104., r.bottom() - 36., 104., 36.),
+                            "Cancel",
+                            false,
+                            true,
+                        ) || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+                    }
                     if let Phase::Downloading(n, total) = phase
                         && total != 0
                     {
@@ -409,6 +482,7 @@ impl App {
                 }
             });
         if close {
+            self.updates.waiting_for_device = false;
             self.updates.blocked = None;
             self.updates.send(Action::Dismiss);
             if let Some(id) = self.updates.focus.take() {
@@ -416,6 +490,23 @@ impl App {
             }
         } else if retry {
             self.begin_update(ctx);
+        }
+    }
+}
+
+#[test]
+fn update_waits_for_device_without_losing_offer_or_staged_restart() {
+    let ctx = Context::default();
+    for phase in [Phase::Available, Phase::Restarting] {
+        let mut updates = Updates::default();
+        updates.view.phase = phase.clone();
+        updates.view.version = Some("1.0.0".into());
+        for active in [true, true, false] {
+            assert_eq!(updates.wait_for_device(&ctx, active), active);
+            assert_eq!(updates.busy(), active || phase == Phase::Restarting);
+            assert_eq!(updates.view.phase, phase);
+            assert!(updates.blocked.is_none());
+            assert_eq!(updates.view.version.as_deref(), Some("1.0.0"));
         }
     }
 }
