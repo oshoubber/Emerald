@@ -30,6 +30,11 @@ impl App {
             ctx.request_repaint();
         }
         let t = 1. - (1. - self.openness).powi(2);
+        if let Overlay::Assignment(mut editor) = m {
+            self.assignment_modal(ctx, &mut editor, t);
+            self.overlay = Some(Overlay::Assignment(editor));
+            return;
+        }
         if let Overlay::Choices(menu, device, anchor) = &m {
             if self.page == Page::Devices
                 && self.device == device.key

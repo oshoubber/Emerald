@@ -83,6 +83,14 @@ impl eframe::App for App {
     }
 
     fn raw_input_hook(&mut self, _ctx: &Context, input: &mut egui::RawInput) {
+        if let Some(Overlay::Assignment(editor)) = &mut self.overlay {
+            editor.capture(
+                input,
+                self.closing || self.updates.modal() || tray::background(),
+            );
+        } else {
+            assignment::disarm();
+        }
         // Recorded clicks and keystrokes belong to the timeline, not the editor.
         if self.editor.recording() {
             input
@@ -217,7 +225,7 @@ impl eframe::App for App {
             }
             ctx.request_repaint();
         }
-        let radius = crate::windows::shell::corner_radius(ctx);
+        let radius = crate::windows::shell::corner_radius_px(ctx) / ctx.pixels_per_point();
         if radius > 0.
             && let Some(stage) = &self.stage
         {
@@ -260,6 +268,10 @@ impl eframe::App for App {
                     }
                 })
             }) {
+                #[cfg(feature = "visual-fixtures")]
+                if std::env::args().any(|arg| arg == "--check-corners") {
+                    crate::windows::shell::check_corners(&pic);
+                }
                 let data: Vec<_> = pic.pixels.iter().flat_map(|v| v.to_array()).collect();
                 let _ = image::save_buffer(
                     &path,

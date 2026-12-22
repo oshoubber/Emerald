@@ -538,7 +538,7 @@ fn send(batch: &[INPUT]) -> usize {
     }
 }
 
-fn source_key(vk: u16, extended: bool, scan: u32) -> u16 {
+pub(crate) fn source_key(vk: u16, extended: bool, scan: u32) -> u16 {
     if extended && vk == VK_RETURN {
         return NUM_ENTER;
     }

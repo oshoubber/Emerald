@@ -131,7 +131,7 @@ pub(super) fn lookup(pid: u16) -> Option<Model> {
         0x00B4 => ("Razer Naga V2 HyperSpeed", Mouse, Receiver, None),
         0x00B6 => ("Razer DeathAdder V3 Pro", Mouse, Cable, None),
         0x00B7 => ("Razer DeathAdder V3 Pro", Mouse, Receiver, None),
-        0x00B8 => ("Razer Viper V3 HyperSpeed", Mouse, Usb, None),
+        0x00B8 => ("Razer Viper V3 HyperSpeed", Mouse, Receiver, None),
         0x00B9 => ("Razer Basilisk V3 X HyperSpeed", Mouse, Usb, None),
         0x00BE => ("Razer DeathAdder V4 Pro", Mouse, Cable, None),
         0x00BF => ("Razer DeathAdder V4 Pro", Mouse, Receiver, None),

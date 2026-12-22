@@ -301,7 +301,7 @@ impl App {
             MUTED,
         );
 
-        assignment(
+        if let Some(edit) = assignment(
             u,
             band(402., 48.),
             s,
@@ -309,7 +309,9 @@ impl App {
             &value.buttons,
             draft,
             &self.prefs.macros,
-        );
+        ) {
+            self.open_assignment(u.ctx(), assignment::Target::Mouse(edit));
+        }
         if action(
             u,
             band(484., 45.),
@@ -439,24 +441,6 @@ fn wheel_switch(
     }
 }
 
-#[derive(Clone, Default)]
-enum Editor {
-    #[default]
-    Actions,
-    Keyboard {
-        modifiers: u8,
-        usage: u8,
-    },
-    Clutch(u16),
-}
-
-#[derive(Clone, Default)]
-struct Menu {
-    editor: Editor,
-    filter: String,
-    failed: bool,
-}
-
 fn assignment(
     u: &mut Ui,
     r: Rect,
@@ -465,14 +449,12 @@ fn assignment(
     buttons: &Buttons,
     draft: &mut Draft,
     macros: &[MacroDefinition],
-) {
+) -> Option<bindings::Edit> {
     let p = u.painter().clone();
     let current = buttons.get(selection.slot, selection.shift);
     let can_edit = buttons.editable(selection.slot, selection.shift);
     let unread = draft.buttons_read_at.is_none();
     let target = (buttons.profile, selection.slot, selection.shift);
-    let menu_id = u.id().with(("assignment choices", target));
-    let data_id = menu_id.with("editing");
     let (response, hover, down) = if can_edit {
         let (a, hover, down) = hit(u, r, ("assign button", target), "Change button assignment");
         (Some(a), hover, down)
@@ -528,197 +510,29 @@ fn assignment(
             let font = (12. * s).max(11.);
             let summary = shortened(&p, reason, r.width(), FontId::proportional(font));
             label(&p, r.left(), r.bottom() + 12. * s, &summary, font, MUTED);
-            u.interact(r.expand2(vec2(0., 16. * s)), menu_id, Sense::hover())
-                .on_hover_text(reason);
+            u.interact(
+                r.expand2(vec2(0., 16. * s)),
+                u.id().with(("button reason", target)),
+                Sense::hover(),
+            )
+            .on_hover_text(reason);
         }
-        return;
+        return None;
     };
-    let open = u.memory(|mem| mem.is_popup_open(menu_id));
     glyph(
         &p,
         face.right_center() - vec2(17. * s, 0.),
-        if open { 0xe70e } else { 0xe70d },
+        0xe70f,
         (12. * s).max(10.),
         mix(MUTED, ACC, hover),
     );
-    if response.clicked() {
-        u.memory_mut(|mem| mem.toggle_popup(menu_id));
-        u.ctx()
-            .data_mut(|data| data.insert_temp(data_id, Menu::default()));
-    }
+    let clicked = response.clicked();
     if short != text {
-        response.clone().on_hover_text(&text);
+        response.on_hover_text(&text);
     }
-    let mut state = u
-        .ctx()
-        .data_mut(|data| data.get_temp::<Menu>(data_id))
-        .unwrap_or_default();
-    egui::popup::popup_above_or_below_widget(
-        u,
-        menu_id,
-        &response,
-        AboveOrBelow::Above,
-        egui::popup::PopupCloseBehavior::CloseOnClickOutside,
-        |u| {
-            u.set_max_width(r.width() - 16.);
-            if let Some(action) = assignment_choice(u, &mut state, selection, current, macros) {
-                if let Some(edit) = buttons.edit(selection.slot, selection.shift, action) {
-                    draft.edit(Change::MouseButton(edit));
-                    u.memory_mut(|mem| mem.close_popup());
-                    response.request_focus();
-                } else {
-                    state.failed = true;
-                }
-            }
-            if state.failed {
-                u.label(
-                    RichText::new("This assignment is unavailable for the selected control.")
-                        .color(ORANGE),
-                );
-            }
-        },
-    );
-    if u.memory(|mem| mem.is_popup_open(menu_id)) {
-        u.ctx().data_mut(|data| data.insert_temp(data_id, state));
+    if clicked {
+        buttons.edit(selection.slot, selection.shift, current?)
+    } else {
+        None
     }
-}
-
-fn assignment_choice(
-    u: &mut Ui,
-    menu: &mut Menu,
-    selection: Selection,
-    current: Option<Action>,
-    macros: &[MacroDefinition],
-) -> Option<Action> {
-    match &mut menu.editor {
-        Editor::Actions => {
-            u.add(TextEdit::singleline(&mut menu.filter).hint_text("Find an assignment"));
-            let filter = menu.filter.trim().to_lowercase();
-            let mut chosen = None;
-            ScrollArea::vertical().max_height(240.).show(u, |u| {
-                if "keyboard shortcut".contains(&filter) && u.button("Keyboard shortcut…").clicked()
-                {
-                    let (modifiers, usage) = match current {
-                        Some(Action::Keyboard(modifiers, usage)) => (modifiers, usage),
-                        _ => (0, 0),
-                    };
-                    menu.editor = Editor::Keyboard { modifiers, usage };
-                    menu.filter.clear();
-                    menu.failed = false;
-                }
-                for entry in macros {
-                    let Some((mods, usage)) = entry.mouse_shortcut() else {
-                        continue;
-                    };
-                    let action = Action::Keyboard(mods, usage);
-                    let name = format!("Macro  ·  {}  ·  {}", entry.name, entry.trigger);
-                    if name.to_lowercase().contains(&filter)
-                        && u.selectable_label(current == Some(action), name)
-                            .on_hover_text(
-                                "Sends the saved shortcut. Turn on Shortcuts in Macros to play it.",
-                            )
-                            .clicked()
-                    {
-                        chosen = Some(action);
-                    }
-                }
-                for action in bindings::actions(selection.slot, selection.shift) {
-                    let (name, selected) = match action {
-                        Action::Clutch(_) => (
-                            "Sensitivity clutch…".into(),
-                            matches!(current, Some(Action::Clutch(_))),
-                        ),
-                        _ => (action.label(), current == Some(action)),
-                    };
-                    if !name.to_lowercase().contains(&filter)
-                        || !u.selectable_label(selected, name).clicked()
-                    {
-                        continue;
-                    }
-                    if let Action::Clutch(default) = action {
-                        let dpi = if let Some(Action::Clutch(dpi)) = current {
-                            dpi
-                        } else {
-                            default
-                        };
-                        menu.editor = Editor::Clutch(dpi);
-                        menu.failed = false;
-                    } else {
-                        chosen = Some(action);
-                    }
-                }
-            });
-            chosen
-        }
-        Editor::Keyboard { modifiers, usage } => {
-            let key_font = FontId::proportional(13.);
-            u.label(RichText::new("Keyboard shortcut").strong());
-            for (offset, row) in [
-                (0, ["Ctrl", "Shift", "Alt", "Win"]),
-                (4, ["Right Ctrl", "Right Shift", "Right Alt", "Right Win"]),
-            ] {
-                u.horizontal_wrapped(|u| {
-                    for (index, name) in row.into_iter().enumerate() {
-                        let bit = 1 << (offset + index);
-                        let mut checked = *modifiers & bit != 0;
-                        if u.checkbox(&mut checked, RichText::new(name).font(key_font.clone()))
-                            .changed()
-                        {
-                            *modifiers ^= bit;
-                        }
-                    }
-                });
-            }
-            u.add(TextEdit::singleline(&mut menu.filter).hint_text("Find a key"));
-            let filter = menu.filter.trim().to_lowercase();
-            ScrollArea::vertical()
-                .id_salt("keyboard keys")
-                .max_height(136.)
-                .show(u, |u| {
-                    for key in std::iter::once(0).chain(4..=0x73) {
-                        let name = if key == 0 {
-                            "Modifier keys only".into()
-                        } else {
-                            bindings::key_name(key)
-                        };
-                        if name.to_lowercase().contains(&filter)
-                            && u.selectable_label(*usage == key, name).clicked()
-                        {
-                            *usage = key;
-                        }
-                    }
-                });
-            let choice =
-                (*modifiers != 0 || *usage != 0).then_some(Action::Keyboard(*modifiers, *usage));
-            let preview = choice.map_or_else(|| "Select a key or modifier".into(), Action::label);
-            u.label(RichText::new(preview).color(MINT));
-            editor_footer(u, menu, choice)
-        }
-        Editor::Clutch(dpi) => {
-            u.label(RichText::new("Sensitivity clutch").strong());
-            u.add(
-                DragValue::new(dpi)
-                    .range(100..=30000)
-                    .speed(50)
-                    .suffix(" DPI"),
-            );
-            let choice = Some(Action::Clutch(*dpi));
-            editor_footer(u, menu, choice)
-        }
-    }
-}
-
-fn editor_footer(u: &mut Ui, menu: &mut Menu, action: Option<Action>) -> Option<Action> {
-    let mut choice = None;
-    u.horizontal(|u| {
-        if u.button("Back").clicked() {
-            *menu = Menu::default();
-        }
-        if u.add_enabled(action.is_some(), Button::new("Set assignment"))
-            .clicked()
-        {
-            choice = action;
-        }
-    });
-    choice
 }

@@ -431,12 +431,88 @@ pub(super) fn read(device: &Device, endpoints: &[HidEndpoint]) -> Buttons {
 }
 
 pub(super) fn apply(s: &Session, edit: &Edit) -> Result<(), String> {
-    apply_checked(
+    apply_when_idle(
         edit,
         || s.active_profile(),
         |p, slot, shift| get(s, p, slot, shift),
         |args| s.send(2, 0x0c, args).map(|_| ()),
+        key_down,
+        || std::thread::sleep(std::time::Duration::from_millis(10)),
     )
+}
+
+fn key_down(vk: u16) -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    // SAFETY: Only query the current down bit of the outgoing assignment.
+    unsafe { GetAsyncKeyState(i32::from(vk)) < 0 }
+}
+
+impl Edit {
+    fn outgoing_keyboard(&self) -> Option<(u8, u8)> {
+        let old = Action::decode(self.original);
+        match old {
+            Action::Keyboard(mods, key) if old != self.action => Some((mods, key)),
+            _ => None,
+        }
+    }
+
+    // A successful device readback establishes what the next scroll will
+    // do, not whether Windows received the last key-up. Never synthesize a
+    // release based on shared keyboard state.
+    pub(crate) fn output_down(&self) -> bool {
+        self.outgoing_keyboard()
+            .is_some_and(|(mods, key)| crate::keyboard::usage::chord_down(mods, key, key_down))
+    }
+
+    pub(crate) fn output_warning(&self) -> Option<String> {
+        let (mods, key) = self.outgoing_keyboard()?;
+        Some(format!(
+            "Key still held · Windows still reports {} down. Release the key. If it keeps repeating, reconnect the mouse or its receiver.",
+            chord(mods, key)
+        ))
+    }
+}
+
+// The mouse generates the keyboard reports itself. Changing the assignment
+// between make and break risks losing the release. A mouse wheel can produce
+// several short presses in a row. Wait off the UI thread, before the final
+// profile and layer checks, and sample once more immediately before SET.
+fn apply_when_idle(
+    edit: &Edit,
+    profile: impl Fn() -> Result<u8, String>,
+    read: impl Fn(u8, u8, bool) -> Result<Block, String>,
+    write: impl FnOnce(&[u8; 10]) -> Result<(), String>,
+    held: impl Fn(u16) -> bool,
+    pause: impl Fn(),
+) -> Result<(), String> {
+    let Some((mods, key)) = edit.outgoing_keyboard() else {
+        return apply_checked(edit, profile, read, write);
+    };
+    let down = || crate::keyboard::usage::chord_down(mods, key, &held);
+    let mut quiet = 0;
+    for _ in 0..60 {
+        quiet = if down() { 0 } else { quiet + 1 };
+        if quiet >= 11 {
+            break;
+        }
+        pause();
+    }
+    apply_checked(edit, profile, read, |args| {
+        // No synthetic key-up. The same key may be physically held on a
+        // different keyboard. An already-applied change skips this closure.
+        if quiet < 11 || down() {
+            let control = if matches!(edit.slot, 9 | 10) {
+                "Stop scrolling"
+            } else {
+                "Release the mouse button"
+            };
+            return Err(format!(
+                "{control} and release {} before applying again. The assignment was left unchanged.",
+                chord(mods, key)
+            ));
+        }
+        write(args)
+    })
 }
 
 fn apply_checked(
@@ -538,6 +614,120 @@ mod tests {
     use super::captured_buttons as buttons;
     use super::*;
     use std::cell::Cell;
+
+    fn wheel_restore(shift: bool, mods: u8) -> Edit {
+        let mut b = buttons();
+        let entry = b
+            .bindings
+            .iter_mut()
+            .find(|b| b.slot == 10 && b.shift == shift)
+            .unwrap();
+        entry.displayed = Action::Keyboard(mods, 0x14); // Q
+        entry.original = entry.displayed.encode().unwrap();
+        b.edit(10, shift, Action::Default).unwrap()
+    }
+
+    #[test]
+    fn restoring_scroll_down_waits_for_the_last_q_release_on_either_layer() {
+        for shift in [false, true] {
+            let e = wheel_restore(shift, 0);
+            let tick = Cell::new(0);
+            let sent = Cell::new(false);
+            let original_other = [1, 1, 10, 0, 0, 0, 0];
+            let result = apply_when_idle(
+                &e,
+                || Ok(1),
+                |_, slot, layer| {
+                    assert_eq!(slot, 10);
+                    Ok(if layer != shift || sent.get() {
+                        original_other
+                    } else {
+                        e.original
+                    })
+                },
+                |raw| {
+                    assert!(tick.get() >= 20);
+                    assert_eq!(*raw, [1, 10, u8::from(shift), 1, 1, 10, 0, 0, 0, 0]);
+                    assert!(!sent.replace(true));
+                    Ok(())
+                },
+                |vk| {
+                    assert_eq!(vk, 0x51);
+                    matches!(tick.get(), 0..=3 | 9)
+                },
+                || tick.set(tick.get() + 1),
+            );
+            assert_eq!(result, Ok(()));
+            assert!(sent.get());
+        }
+    }
+
+    #[test]
+    fn held_keys_and_a_new_press_during_profile_checks_block_the_setter() {
+        for mode in 0..3 {
+            let e = wheel_restore(false, if mode == 1 { 0x10 } else { 0 });
+            let reading = Cell::new(false);
+            let tick = Cell::new(0);
+            let result = apply_when_idle(
+                &e,
+                || Ok(1),
+                |_, _, _| {
+                    reading.set(true);
+                    Ok(e.original)
+                },
+                |_| panic!("must not change a held assignment"),
+                |vk| match mode {
+                    0 => vk == 0x51,
+                    1 => vk == 0xa3,
+                    _ => reading.get(),
+                },
+                || tick.set(tick.get() + 1),
+            );
+            assert!(result.unwrap_err().contains("Stop scrolling"));
+            assert!(tick.get() <= 60);
+        }
+    }
+
+    #[test]
+    fn ordinary_scroll_edits_never_poll_the_keyboard() {
+        let edit = buttons()
+            .edit(10, false, Action::Keyboard(0, 0x14))
+            .unwrap();
+        let write = Cell::new(false);
+        let outcome = apply_when_idle(
+            &edit,
+            || Ok(1),
+            |_, _, shift| {
+                Ok(if write.get() && !shift {
+                    edit.action.encode().unwrap()
+                } else {
+                    edit.original
+                })
+            },
+            |_| {
+                write.set(true);
+                Ok(())
+            },
+            |_| panic!("unrelated key poll"),
+            || panic!("unrelated pause"),
+        );
+        assert_eq!(outcome, Ok(()));
+        assert!(write.get());
+    }
+
+    #[test]
+    fn held_key_does_not_rewrite_an_already_restored_profile() {
+        let e = wheel_restore(false, 0);
+        let result = apply_when_idle(
+            &e,
+            || Ok(1),
+            |_, _, _| Ok(e.action.encode().unwrap()),
+            |_| panic!("unexpected write"),
+            |_| true,
+            || {},
+        );
+        assert_eq!(result, Ok(()));
+    }
     #[test]
     fn device_layers_keep_correct_offsets_and_control_names() {
         let b = buttons();

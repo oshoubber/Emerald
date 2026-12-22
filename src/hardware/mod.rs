@@ -361,6 +361,52 @@ pub(crate) fn product_name(pid: u16) -> Option<&'static str> {
     catalog::lookup(pid).map(|model| model.name)
 }
 
+// Display metadata only. A route family cannot establish hardware identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProfileRoute {
+    Cable,
+    Dock(&'static str),
+    Receiver,
+    Bluetooth,
+}
+
+impl ProfileRoute {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Cable => "USB cable",
+            Self::Dock(model) => model.strip_prefix("Razer ").unwrap_or(model),
+            Self::Receiver => "Wireless receiver",
+            Self::Bluetooth => "Bluetooth",
+        }
+    }
+}
+
+pub(crate) fn profile_route(key: &str) -> Option<(&'static str, ProfileRoute)> {
+    let (parent, pid) = key.strip_suffix('|')?.rsplit_once('|')?;
+    if parent.is_empty() || pid.len() != 4 {
+        return None;
+    }
+    let pid = u16::from_str_radix(pid, 16).ok()?;
+    let model = catalog::lookup(pid)?;
+    // A dock and a standalone receiver can expose the same wireless PID.
+    // Resolve the USB parent separately from the logical device.
+    let route = match model.link {
+        catalog::Link::Usb | catalog::Link::Cable => ProfileRoute::Cable,
+        catalog::Link::Bluetooth => ProfileRoute::Bluetooth,
+        catalog::Link::Receiver => ProfileRoute::Receiver,
+    };
+    if route == ProfileRoute::Receiver
+        && let Some(usb) = parent.strip_prefix(r"usb\vid_1532&pid_")
+        && let Some((hex, _)) = usb.split_once('\\')
+        && let Ok(usb_pid) = u16::from_str_radix(hex, 16)
+        && let Some(dock) = catalog::lookup(usb_pid)
+        && dock.kind == Kind::Dock
+    {
+        return Some((model.name, ProfileRoute::Dock(dock.name)));
+    }
+    Some((model.name, route))
+}
+
 pub fn discover() -> Result<Vec<Device>, String> {
     let mut found = Vec::new();
     let mut routes = BTreeMap::new();
@@ -425,6 +471,13 @@ pub fn read_buttons(device: &Device) -> mouse_bindings::Buttons {
             buttons
         }
     }
+}
+
+pub fn mouse_battery(device: &Device, previous: Option<bool>) -> Option<(bool, Option<u8>)> {
+    if !device.basilisk() || device.pid != BASILISK_WIRELESS {
+        return None;
+    }
+    mouse::battery_status(device, &attached_device(device).ok()?.endpoints, previous)
 }
 
 pub fn read(device: &Device) -> Reading {

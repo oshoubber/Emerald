@@ -5,10 +5,14 @@ use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::{
         Dwm::{
-            DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-            DwmDefWindowProc, DwmSetWindowAttribute,
+            DWMSBT_NONE, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_SYSTEMBACKDROP_TYPE,
+            DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmDefWindowProc,
+            DwmSetWindowAttribute,
         },
-        Gdi::{InvalidateRect, ScreenToClient},
+        Gdi::{
+            CombineRgn, CreateRectRgn, DeleteObject, InvalidateRect, RGN_OR, ScreenToClient,
+            SetRectRgn, SetWindowRgn,
+        },
     },
     UI::{
         HiDpi::GetDpiForWindow,
@@ -18,9 +22,9 @@ use windows_sys::Win32::{
         },
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
-            GWL_STYLE, GetClientRect, GetWindowLongW, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
-            HTCAPTION, HTCLIENT, HTLEFT, HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
-            IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IsZoomed, LoadCursorW,
+            GWL_STYLE, GetClientRect, GetWindowLongW, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT,
+            HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT,
+            HTTOPRIGHT, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IsZoomed, LoadCursorW,
             PostMessageW, SC_MAXIMIZE, SC_RESTORE, SetCursor, WM_CANCELMODE, WM_CAPTURECHANGED,
             WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
             WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_SETCURSOR,
@@ -57,6 +61,7 @@ impl CaptionState {
 }
 
 thread_local! {
+    static OUTLINE: Cell<Option<Outline>> = const { Cell::new(None) };
     static CAPTION: Cell<CaptionState> = const { Cell::new(CaptionState::INITIAL) };
 }
 
@@ -67,10 +72,11 @@ pub fn attach(cc: &eframe::CreationContext<'_>) -> Result<(), String> {
     };
     let hwnd = handle.hwnd.get() as *mut c_void;
     for (attribute, value) in [
-        (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND as u32),
+        (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND as u32),
+        (DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE as u32),
         (DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE),
     ] {
-        // Windows 11 also rounds the compositor frame. Older versions use the alpha mask alone.
+        // Leave a single antialiased edge to the app, with no second system curve or backdrop.
         unsafe {
             DwmSetWindowAttribute(hwnd, attribute as u32, (&value as *const u32).cast(), 4);
         }
@@ -90,16 +96,186 @@ pub fn window() -> HWND {
     CAPTION.get().hwnd
 }
 
-/// Logical window pixels, independent of the UI zoom.
-pub fn corner_radius(ctx: &egui::Context) -> f32 {
-    let hwnd = CAPTION.get().hwnd;
-    let flush = ctx
-        .input(|i| i.viewport().maximized == Some(true) || i.viewport().fullscreen == Some(true));
-    if flush || (!hwnd.is_null() && unsafe { IsZoomed(hwnd) != 0 || arranged(hwnd) }) {
-        0.
-    } else {
-        18. / ctx.zoom_factor()
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Outline {
+    width: i32,
+    height: i32,
+    radius: f32,
+}
+
+impl Outline {
+    // First pixel with nonzero coverage in the shader's half-pixel AA band.
+    // The native region removes only the fully transparent pixels. Windows
+    // would otherwise show a second, tighter curve underneath the outline.
+    fn inset(self, y: i32) -> i32 {
+        let r = self.radius;
+        let dy = (r - y as f32 - 0.5).max(0.);
+        let dx = ((r + 0.5).powi(2) - dy * dy).sqrt();
+        ((r - 0.5 - dx).floor() as i32 + 1).max(0)
     }
+
+    fn apply(self, hwnd: HWND) -> bool {
+        // Both handles are ours until a successful SetWindowRgn transfers the
+        // completed region to Windows. The scratch row is always released.
+        unsafe {
+            let n = self.radius.ceil() as i32;
+            let region = CreateRectRgn(0, n, self.width, self.height - n);
+            if region.is_null() {
+                return false;
+            }
+            let row = CreateRectRgn(0, 0, 0, 0);
+            let built = !row.is_null()
+                && (0..n).all(|y| {
+                    let x = self.inset(y);
+                    [y, self.height - y - 1].into_iter().all(|v| {
+                        SetRectRgn(row, x, v, self.width - x, v + 1) != 0
+                            && CombineRgn(region, region, row, RGN_OR) != 0
+                    })
+                });
+            if !row.is_null() {
+                DeleteObject(row);
+            }
+            if built && SetWindowRgn(hwnd, region, 1) != 0 {
+                true
+            } else {
+                DeleteObject(region);
+                false
+            }
+        }
+    }
+}
+
+/// Match the native boundary to the renderer in physical pixels. Window
+/// regions are relative to the whole borderless HWND and survive resizes.
+pub fn corner_radius_px(ctx: &egui::Context) -> f32 {
+    let hwnd = CAPTION.get().hwnd;
+    let mut bounds = RECT::default();
+    if hwnd.is_null() || unsafe { GetWindowRect(hwnd, &mut bounds) } == 0 {
+        return 0.;
+    }
+    let width = bounds.right - bounds.left;
+    let height = bounds.bottom - bounds.top;
+    let flush = ctx
+        .input(|i| i.viewport().maximized == Some(true) || i.viewport().fullscreen == Some(true))
+        || unsafe { IsZoomed(hwnd) != 0 || arranged(hwnd) };
+    let radius = CORNER * ctx.native_pixels_per_point().unwrap_or(1.);
+    let shape = (!flush && width.min(height) > 2 * radius.ceil() as i32).then_some(Outline {
+        width,
+        height,
+        radius,
+    });
+    set_outline(hwnd, shape);
+    shape.map_or(0., |o| o.radius)
+}
+
+fn set_outline(hwnd: HWND, shape: Option<Outline>) {
+    if shape != OUTLINE.get() {
+        let ok = match shape {
+            Some(o) => o.apply(hwnd),
+            None => unsafe { SetWindowRgn(hwnd, std::ptr::null_mut(), 1) != 0 },
+        };
+        if ok {
+            OUTLINE.set(shape);
+        } else if OUTLINE.get().is_some() {
+            // An obsolete region would cut off the new size. Fall back to alpha.
+            unsafe {
+                SetWindowRgn(hwnd, std::ptr::null_mut(), 1);
+            }
+            OUTLINE.set(None);
+        }
+    }
+}
+
+#[test]
+fn native_outline_includes_the_aa_band_at_common_display_scales() {
+    for dpi in [96, 120, 144, 168, 192, 216, 240, 288, 384] {
+        let radius = CORNER * dpi as f32 / 96.;
+        let shape = Outline {
+            width: 1000,
+            height: 680,
+            radius,
+        };
+        for y in 0..=radius.ceil() as i32 {
+            let inset = shape.inset(y);
+            for x in 0..=radius.ceil() as i32 {
+                let dx = (radius - x as f32 - 0.5).max(0.);
+                let dy = (radius - y as f32 - 0.5).max(0.);
+                assert_eq!(
+                    x >= inset,
+                    dx * dx + dy * dy < (radius + 0.5).powi(2),
+                    "dpi={dpi}, x={x}, y={y}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(feature = "visual-fixtures")]
+pub fn check_corners(image: &egui::ColorImage) {
+    use windows_sys::Win32::Graphics::Gdi::{GetWindowRgn, PtInRegion};
+    let shape = OUTLINE.get().expect("Expected a restored window region");
+    let (w, h) = (shape.width, shape.height);
+    assert_eq!([w as usize, h as usize], image.size);
+    let r = shape.radius;
+    let n = r.ceil() as i32;
+    unsafe {
+        let region = CreateRectRgn(0, 0, 0, 0);
+        assert!(!region.is_null());
+        let hwnd = CAPTION.get().hwnd;
+        assert_ne!(GetWindowRgn(hwnd, region), 0);
+        for y in 0..=n {
+            for x in 0..=n {
+                let d = (r - x as f32 - 0.5)
+                    .max(0.)
+                    .hypot((r - y as f32 - 0.5).max(0.));
+                let coverage = (r + 0.5 - d).clamp(0., 1.);
+                for i in [x, w - x - 1] {
+                    for j in [y, h - y - 1] {
+                        let inside = PtInRegion(region, i, j) != 0;
+                        let px = image[(i as usize, j as usize)];
+                        assert_eq!(inside, coverage > 0., "Native shape mismatch at {i},{j}");
+                        assert!(
+                            (px.a() as f32 - 255. * coverage).abs() <= 2.,
+                            "GPU edge at {i},{j} has alpha {}, expected {}",
+                            px.a(),
+                            coverage * 255.
+                        );
+                        if !inside {
+                            assert_eq!(px, egui::Color32::TRANSPARENT);
+                        }
+                    }
+                }
+            }
+        }
+        // Check the real non-client targets on the inactive fixture without
+        // moving the cursor, sending input or opening the Windows snap flyout.
+        let mut bounds = RECT::default();
+        assert_ne!(GetWindowRect(hwnd, &mut bounds), 0);
+        let k = n / 2;
+        for (x, y, hit) in [
+            (k, k, HTTOPLEFT),
+            (w - k, k, HTTOPRIGHT),
+            (k, h - k, HTBOTTOMLEFT),
+            (w - k, h - k, HTBOTTOMRIGHT),
+            (1, h / 2, HTLEFT),
+            (w - 2, h / 2, HTRIGHT),
+            (w / 2, 1, HTTOP),
+            (w / 2, h - 2, HTBOTTOM),
+        ] {
+            assert_ne!(PtInRegion(region, x, y), 0);
+            let screen =
+                ((bounds.left + x) as u16 as LPARAM) | (((bounds.top + y) as u16 as LPARAM) << 16);
+            assert_eq!(native_hit(hwnd, screen, true), Some(hit));
+        }
+        // Exercise the square/borderless transition without maximizing a
+        // test window onto the user's screen.
+        set_outline(hwnd, None);
+        assert_eq!(GetWindowRgn(hwnd, region), 0);
+        set_outline(hwnd, Some(shape));
+        assert_ne!(GetWindowRgn(hwnd, region), 0);
+        DeleteObject(region);
+    }
+    eprintln!("Verified four native and rendered corners at {w} x {h}, radius {r}px");
 }
 
 // Resolve the snap query at runtime so older Windows versions can still launch.
@@ -290,7 +466,12 @@ unsafe extern "system" fn window_proc(
                 crate::macros::recorder::on_input(hwnd, lparam);
             }
             windows_sys::Win32::UI::WindowsAndMessaging::WM_KILLFOCUS => {
+                crate::app::assignment::disarm();
                 crate::macros::recorder::lost_focus();
+            }
+            windows_sys::Win32::UI::WindowsAndMessaging::WM_KEYDOWN
+            | windows_sys::Win32::UI::WindowsAndMessaging::WM_SYSKEYDOWN => {
+                crate::app::assignment::window_key(wparam as u16, lparam);
             }
             WM_NCHITTEST => {
                 if let Some(hit) = native_hit(hwnd, lparam, true) {
@@ -366,6 +547,7 @@ unsafe extern "system" fn window_proc(
             WM_NCDESTROY => {
                 if state.hwnd == hwnd {
                     CAPTION.set(CaptionState::INITIAL);
+                    OUTLINE.set(None);
                 }
                 RemoveWindowSubclass(hwnd, Some(window_proc), id);
             }

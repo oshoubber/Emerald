@@ -1,5 +1,88 @@
 use super::*;
 
+#[derive(Debug, PartialEq)]
+struct ProfileGroup<'a> {
+    key: &'a str,
+    alternates: Vec<&'a str>,
+}
+
+impl<'a> ProfileGroup<'a> {
+    fn routes(&self) -> impl Iterator<Item = &'a str> + Clone {
+        std::iter::once(self.key).chain(self.alternates.iter().copied())
+    }
+
+    fn describe(&self, route: &str, text: &str) -> String {
+        if !self.alternates.is_empty()
+            && let Some((_, connection)) = crate::hardware::profile_route(route)
+        {
+            format!("{}  ·  {text}", connection.label())
+        } else {
+            text.to_owned()
+        }
+    }
+}
+
+// Discovery creates an empty Default before the first successful read.
+// An unused connection should not leave a blank card after disconnection.
+fn saved_device_key(profile: &Preset) -> Option<&str> {
+    let key = profile.device()?;
+    (!profile.is_default() || !profile.assignments[key].is_empty()).then_some(key)
+}
+
+// Group complementary saved connections for display only. Leave all exact
+// keys intact for Save, Apply, setup links and device-specific capabilities.
+fn profile_groups<'a>(devices: &'a [Device], profiles: &'a [Preset]) -> Vec<ProfileGroup<'a>> {
+    let mut groups = Vec::<ProfileGroup>::new();
+    let mut families = BTreeMap::<_, Vec<_>>::new();
+    for key in devices
+        .iter()
+        .map(|d| d.key.as_str())
+        .chain(profiles.iter().filter_map(saved_device_key))
+    {
+        let device = devices.iter().find(|d| d.key == key);
+        if device.is_some_and(|d| gamepad::supported(d.pid)) || groups.iter().any(|g| g.key == key)
+        {
+            continue;
+        }
+        if let Some((model, route)) = crate::hardware::profile_route(key) {
+            let awake = device.is_some_and(|d| !d.waiting);
+            families
+                .entry(model)
+                .or_default()
+                .push((groups.len(), route, awake));
+        }
+        groups.push(ProfileGroup {
+            key,
+            alternates: Vec::new(),
+        });
+    }
+    let mut grouped = std::collections::BTreeSet::new();
+    for routes in families.values().filter(|routes| routes.len() > 1) {
+        // Two live devices or two instances of the same connection are
+        // ambiguous. Never infer identity from the product name alone.
+        if routes.iter().filter(|r| r.2).count() > 1
+            || routes
+                .iter()
+                .enumerate()
+                .any(|(i, r)| routes[..i].iter().any(|prev| prev.1 == r.1))
+        {
+            continue;
+        }
+        // Inventory precedes saved profiles, so a sleeping device still
+        // wins over an old route when none of the connections are live.
+        let primary = routes.iter().find(|r| r.2).unwrap_or(&routes[0]).0;
+        for &(index, _, _) in routes {
+            if index != primary {
+                let key = groups[index].key;
+                groups[primary].alternates.push(key);
+                grouped.insert(key);
+            }
+        }
+    }
+    groups.retain(|g| !grouped.contains(g.key));
+    groups
+}
+
 // An option row is 18 points tall with 7 points of scroll-area spacing.
 // Cap the visible list so larger profiles still fit at compact window sizes.
 fn option_height(rows: usize) -> f32 {
@@ -294,7 +377,7 @@ impl Draft {
 impl App {
     pub(in crate::app) fn profile_capture_dialog(&mut self, setup: bool, ctx: &Context) {
         let mouse = Device {
-            key: "preview-mouse".into(),
+            key: r"usb\vid_1532&pid_00a4\preview|00ab|".into(),
             name: "Razer Basilisk V3 Pro".into(),
             pid: 0x00ab,
             kind: Kind::Mouse,
@@ -366,6 +449,16 @@ impl App {
     #[cfg(feature = "visual-fixtures")]
     pub(in crate::app) fn profile_list_fixture(&mut self) {
         self.batch = None;
+        if std::env::args().any(|a| a == "--cable-profile") {
+            let mut wired = self.devices[0].clone();
+            wired.key = r"usb\vid_1532&pid_00aa\preview|00aa|".into();
+            wired.pid = 0xaa;
+            self.prefs.profiles.push(Preset::selected(
+                "Default",
+                &[(wired, vec![Change::Dpi(700, 700)])],
+                &Default::default(),
+            ));
+        }
         self.prefs.selected_setup = Some("Gaming".into());
         let mouse = &self.devices[0];
         if std::env::args().any(|a| a == "--expanded") {
@@ -501,7 +594,11 @@ impl App {
         let can_save = !self.read_only && !self.writing;
         let mut changed_devices = 0;
 
-        let has_profiles = self.prefs.profiles.iter().any(|p| p.device().is_some());
+        let has_profiles = self
+            .prefs
+            .profiles
+            .iter()
+            .any(|p| saved_device_key(p).is_some());
         if action(
             u,
             at(right.right() - 129., right.top() + 10., 113., 34.),
@@ -512,29 +609,12 @@ impl App {
             self.open_setup(None, u.ctx());
         }
 
-        let mut keys: Vec<&str> = self
-            .devices
-            .iter()
-            .filter(|d| !gamepad::supported(d.pid))
-            .map(|d| d.key.as_str())
-            .collect();
-        for key in self.prefs.profiles.iter().filter_map(Preset::device) {
-            if self
-                .devices
-                .iter()
-                .any(|d| d.key == key && gamepad::supported(d.pid))
-            {
-                continue;
-            }
-            if !keys.contains(&key) {
-                keys.push(key);
-            }
-        }
+        let groups = profile_groups(&self.devices, &self.prefs.profiles);
         let mut selected = None;
         let mut details = None;
         let mut save_key = None;
         let mut new_profile = false;
-        if keys.is_empty() {
+        if groups.is_empty() {
             empty_state(
                 &p,
                 left.center(),
@@ -544,12 +624,14 @@ impl App {
                 "Connect a device to save its settings.",
             );
         }
-        let mut expanded = self
-            .expanded_profile_device
-            .take()
-            .filter(|key| keys.contains(&key.as_str()));
+        let mut expanded = self.expanded_profile_device.take().and_then(|key| {
+            groups
+                .iter()
+                .find(|g| g.routes().any(|k| k == key))
+                .map(|g| g.key.to_owned())
+        });
         let mut list = list_inset(left);
-        if !keys.is_empty() {
+        if !groups.is_empty() {
             label(
                 &p,
                 left.left() + 18.,
@@ -562,11 +644,12 @@ impl App {
         }
         // Keep a seven-device desk visible at the compact window size.
         // Extra devices scroll rather than shrinking the hit areas further.
-        let row_height = (list.height() / keys.len().max(1) as f32 - 7.)
+        let row_height = (list.height() / groups.len().max(1) as f32 - 7.)
             .floor()
             .clamp(44., 58.);
         scroll(u, list, "saved devices", |u| {
-            for (position, &key) in keys.iter().enumerate() {
+            for (position, group) in groups.iter().enumerate() {
+                let key = group.key;
                 u.push_id(key, |u| {
                     let device = self.devices.iter().find(|d| d.key == key);
                     let available = device.is_some_and(|d| !d.waiting);
@@ -575,9 +658,12 @@ impl App {
                         .zip(draft)
                         .is_some_and(|(d, draft)| draft.profile_changed(d, &self.prefs, None));
                     changed_devices += usize::from(changed);
-                    let profiles = self.prefs.profiles.iter().enumerate().filter(|(_, p)| {
-                        p.device() == Some(key)
-                            && (!p.is_default() || !p.assignments[key].is_empty())
+                    let profiles = group.routes().flat_map(|route| {
+                        self.prefs
+                            .profiles
+                            .iter()
+                            .enumerate()
+                            .filter(move |(_, p)| saved_device_key(p) == Some(route))
                     });
                     let linked = self.prefs.current_setup().and_then(|s| s.links.get(key));
                     let current =
@@ -646,12 +732,19 @@ impl App {
                     }
                     let contents = body.show_body_unindented(u, |u| {
                         for (i, profile) in profiles {
-                            let detail = profile.assignments[key]
+                            let route = profile.device().unwrap();
+                            let detail = profile.assignments[route]
                                 .iter()
                                 .map(change_text)
                                 .collect::<Vec<_>>()
                                 .join("  ·  ");
-                            self.profile_row(u, i, &detail, &mut selected, &mut details);
+                            self.profile_row(
+                                u,
+                                i,
+                                &group.describe(route, &detail),
+                                &mut selected,
+                                &mut details,
+                            );
                         }
                         if let Some(d) = device.filter(|_| available) {
                             let (_, footer) = u.allocate_space(vec2(u.available_width(), 44.));
@@ -705,7 +798,7 @@ impl App {
                         bounds.max.y = bounds.bottom().min(bounds.top() + list.height());
                         u.scroll_to_rect(bounds, None);
                     }
-                    if position + 1 < keys.len() {
+                    if position + 1 < groups.len() {
                         let y = u.next_widget_position().y - 3.5;
                         u.painter().hline(
                             header.rect.left() + 8. ..=header.rect.right() - 8.,
@@ -738,7 +831,7 @@ impl App {
         } else if !has_profiles {
             "Save a device profile to start a linked setup."
         } else {
-            "Link one profile per device. Updates to those profiles carry over to every linked setup."
+            "Link profiles to this setup. Changes to a profile carry over to every setup that uses it."
         };
         inset.min.y += 12.
             + paragraph(
@@ -1132,7 +1225,7 @@ impl App {
     fn setup_choices(&self) -> BTreeMap<String, Vec<String>> {
         let mut groups = BTreeMap::<String, Vec<String>>::new();
         for profile in &self.prefs.profiles {
-            if let Some(key) = profile.device() {
+            if let Some(key) = saved_device_key(profile) {
                 groups
                     .entry(key.into())
                     .or_default()
@@ -1177,7 +1270,7 @@ impl App {
             );
         }
         let y = top + setup_header(index);
-        title(&p, x, y, "Choose one profile per device", 14., WHITE);
+        title(&p, x, y, "One profile per connection", 14., WHITE);
         right(
             &p,
             r.right(),
@@ -1186,26 +1279,42 @@ impl App {
             13.,
             MUTED,
         );
-        let groups = self.setup_choices();
+        let choices = self.setup_choices();
         scroll(
             u,
             at(x, y + 18., r.width(), r.bottom() - y - 122.),
             "linked profiles",
             |u| {
-                for (key, profiles) in groups {
-                    u.push_id(&key, |u| {
-                        u.label(
-                            RichText::new(self.device_label(&key))
-                                .font(bold(14.))
-                                .color(SKY),
-                        );
-                        for profile in profiles {
-                            let mut selected = self.setup_edit.links.get(&key) == Some(&profile);
-                            if u.checkbox(&mut selected, &profile).changed() {
-                                if selected {
-                                    self.setup_edit.links.insert(key.clone(), profile);
-                                } else {
-                                    self.setup_edit.links.remove(&key);
+                let mut headings = profile_groups(&self.devices, &self.prefs.profiles);
+                // Keep broken links visible so the user can remove them.
+                for key in choices.keys() {
+                    if !headings.iter().any(|g| g.routes().any(|k| k == key)) {
+                        headings.push(ProfileGroup {
+                            key,
+                            alternates: Vec::new(),
+                        });
+                    }
+                }
+                for group in headings {
+                    if !group.routes().any(|k| choices.contains_key(k)) {
+                        continue;
+                    }
+                    let heading = self.device_label(group.key);
+                    u.push_id(group.key, |u| {
+                        u.label(RichText::new(heading).font(bold(14.)).color(SKY));
+                        for key in group.routes() {
+                            for profile in choices.get(key).into_iter().flatten() {
+                                let mut selected = self.setup_edit.links.get(key) == Some(profile);
+                                if u.checkbox(&mut selected, group.describe(key, profile))
+                                    .changed()
+                                {
+                                    if selected {
+                                        self.setup_edit
+                                            .links
+                                            .insert(key.to_owned(), profile.clone());
+                                    } else {
+                                        self.setup_edit.links.remove(key);
+                                    }
                                 }
                             }
                         }
@@ -1307,6 +1416,211 @@ fn merge_device(existing: &mut Preset, updates: Preset) {
                 service::set(existing.assignments.get_mut(&key).unwrap(), op);
             }
         }
+    }
+}
+
+#[test]
+fn cable_and_dock_share_one_heading_but_keep_their_own_profiles() {
+    let cable = Device {
+        key: r"usb\vid_1532&pid_00aa\one|00aa|".into(),
+        pid: 0xaa,
+        kind: Kind::Mouse,
+        ..Default::default()
+    };
+    let mouse = Device {
+        key: r"usb\vid_1532&pid_00a4\two|00ab|".into(),
+        pid: 0xab,
+        kind: Kind::Mouse,
+        ..Default::default()
+    };
+    let dock = Device {
+        key: r"usb\vid_1532&pid_00a4\two|00a4|".into(),
+        pid: 0xa4,
+        kind: Kind::Dock,
+        ..Default::default()
+    };
+    let mut prefs = Prefs::default();
+    for (device, dpi) in [(&cable, 700), (&mouse, 400)] {
+        prefs.profiles.push(Preset::selected(
+            "Default",
+            &[(device.clone(), vec![Change::Dpi(dpi, dpi)])],
+            &Default::default(),
+        ));
+    }
+    let profiles = &prefs.profiles;
+    for (active, other) in [(&mouse, &cable), (&cable, &mouse)] {
+        let devices = [active.clone(), dock.clone()];
+        let groups = profile_groups(&devices, profiles);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].key, active.key);
+        assert_eq!(groups[0].alternates, [other.key.as_str()]);
+        assert_eq!(groups[1].key, dock.key);
+        assert_eq!(
+            groups[0].describe(&mouse.key, "Default"),
+            "Mouse Dock Pro  ·  Default"
+        );
+        assert_eq!(
+            groups[0].describe(&cable.key, "Default"),
+            "USB cable  ·  Default"
+        );
+        let alternate = &profiles[prefs.default_index(&other.key).unwrap()];
+        assert_eq!(
+            ProfileState::for_device(alternate, Some(active), None),
+            ProfileState::Unavailable
+        );
+    }
+    let mut sleeping = mouse.clone();
+    sleeping.waiting = true;
+    assert_eq!(
+        profile_groups(&[sleeping.clone(), cable.clone()], profiles)[0].key,
+        cable.key
+    );
+    assert_eq!(profile_groups(&[sleeping], profiles)[0].key, mouse.key);
+    assert_eq!(profile_groups(&[], profiles).len(), 1);
+    assert_eq!(profile_groups(&[mouse, cable], profiles).len(), 2);
+}
+
+#[test]
+fn ambiguous_or_unrelated_profile_routes_stay_separate() {
+    let devices =
+        ["one|00ab|", "two|00ab|", "three|00aa|", "four|00cc|", "old"].map(|key| Device {
+            key: key.into(),
+            name: "Basilisk V3 Pro".into(),
+            ..Default::default()
+        });
+    let mut prefs = Prefs::default();
+    for d in &devices {
+        let i = prefs.ensure_default(d);
+        prefs.profiles[i]
+            .assignments
+            .insert(d.key.clone(), vec![Change::Dpi(700, 700)]);
+    }
+    assert_eq!(
+        profile_groups(&devices[..1], &prefs.profiles).len(),
+        devices.len()
+    );
+    assert_eq!(profile_groups(&[], &prefs.profiles[..2]).len(), 2);
+    assert_eq!(
+        profile_groups(&devices[0..1], &prefs.profiles[3..]).len(),
+        3
+    );
+}
+
+#[test]
+fn all_catalog_connections_group_by_model_and_distinct_transport() {
+    let mut models = BTreeMap::<_, Vec<_>>::new();
+    for line in include_str!("../../docs/lighting-compatibility.md").lines() {
+        let Some(row) = line.strip_prefix("| 0x") else {
+            continue;
+        };
+        let mut columns = row.split(" | ");
+        let pid = u16::from_str_radix(columns.next().unwrap(), 16).unwrap();
+        let name = columns.next().unwrap();
+        let transport = columns.next().unwrap();
+        let key = format!(r"usb\vid_1532&pid_{pid:04x}\sample|{pid:04x}|");
+        let (family, route) = crate::hardware::profile_route(&key).unwrap();
+        assert_eq!(family, name);
+        let label = match transport {
+            "Cable" | "USB" | "Usb" => "USB cable",
+            "Receiver" => "Wireless receiver",
+            "Bluetooth" => "Bluetooth",
+            _ => panic!("Unknown transport {transport}"),
+        };
+        assert_eq!(route.label(), label, "{name} ({pid:04X})");
+        if !gamepad::supported(pid) {
+            models.entry(name).or_default().push((
+                Device {
+                    pid,
+                    key,
+                    ..Default::default()
+                },
+                label,
+            ));
+        }
+    }
+    let mut covered = 0;
+    for (family, connections) in models {
+        let mut grouped = false;
+        for (live, a) in &connections {
+            for (offline, b) in &connections {
+                if live.pid == offline.pid {
+                    continue;
+                }
+                let profiles = [Preset::selected(
+                    "Default",
+                    &[(offline.clone(), vec![Change::Brightness(50)])],
+                    &Default::default(),
+                )];
+                let groups = profile_groups(std::slice::from_ref(live), &profiles);
+                assert_eq!(groups[0].key, live.key);
+                if a == b {
+                    assert_eq!(groups.len(), 2, "{family}");
+                } else {
+                    assert_eq!(groups.len(), 1, "{family}");
+                    assert_eq!(groups[0].alternates, [offline.key.as_str()]);
+                    grouped = true;
+                }
+            }
+        }
+        covered += usize::from(grouped);
+    }
+    assert!(covered >= 36);
+}
+
+#[test]
+fn mouse_can_use_cable_dock_and_receiver_in_any_order() {
+    let devices = [
+        r"usb\vid_1532&pid_00aa\cable|00aa|",
+        r"usb\vid_1532&pid_00a4\dock|00ab|",
+        r"usb\vid_1532&pid_00ab\receiver|00ab|",
+    ]
+    .map(|key| Device {
+        key: key.into(),
+        ..Default::default()
+    });
+    let profiles = devices.each_ref().map(|device| {
+        Preset::selected(
+            "Default",
+            &[(device.clone(), vec![Change::Brightness(50)])],
+            &Default::default(),
+        )
+    });
+    for live in &devices {
+        let groups = profile_groups(std::slice::from_ref(live), &profiles);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].key, live.key);
+        assert_eq!(groups[0].routes().count(), 3);
+        for device in &devices {
+            assert!(groups[0].routes().any(|k| k == device.key));
+        }
+    }
+    assert_eq!(profile_groups(&devices[..2], &profiles).len(), 3);
+}
+
+#[test]
+fn unused_defaults_do_not_leave_empty_disconnected_rows() {
+    for key in [
+        "one|0501|",
+        "two|0228|",
+        "mat|0c04|",
+        "mic|056f|",
+        "unknown",
+    ] {
+        let device = Device {
+            key: key.into(),
+            ..Default::default()
+        };
+        let mut prefs = Prefs::default();
+        let i = prefs.ensure_default(&device);
+        assert!(profile_groups(&[], &prefs.profiles).is_empty());
+        assert_eq!(
+            profile_groups(std::slice::from_ref(&device), &prefs.profiles).len(),
+            1
+        );
+        prefs.profiles[i]
+            .assignments
+            .insert(key.into(), vec![Change::Brightness(50)]);
+        assert_eq!(profile_groups(&[], &prefs.profiles).len(), 1);
     }
 }
 

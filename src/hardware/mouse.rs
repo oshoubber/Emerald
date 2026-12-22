@@ -198,6 +198,20 @@ impl Session {
         )
     }
 
+    fn battery_percent(&self) -> Option<u8> {
+        self.send(7, 0x80, &[0; 2])
+            .ok()
+            .map(|r| ((u16::from(r[9]) * 100 + 127) / 255) as u8)
+    }
+
+    fn charging(&self) -> Option<bool> {
+        match self.send(7, 0x84, &[0; 2]).ok()?[9] {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
+
     fn dpi(&self) -> Result<(u16, u16), String> {
         let reply = self.send(4, 0x85, &[0; 7])?;
         let x = u16::from_be_bytes([reply[9], reply[10]]);
@@ -359,6 +373,23 @@ fn uniform<T: PartialEq>(mut samples: impl Iterator<Item = Option<T>>) -> Option
     samples.all(|v| v.as_ref() == Some(&value)).then_some(value)
 }
 
+// Docking does not change the USB inventory. Check the mouse's own power
+// register without reading DPI, bindings, profiles or lighting zones.
+pub(super) fn battery_status(
+    device: &Device,
+    endpoints: &[HidEndpoint],
+    previous: Option<bool>,
+) -> Option<(bool, Option<u8>)> {
+    let s = Session::open(device, endpoints).ok()?;
+    let charging = s.charging()?;
+    let level = if previous != Some(charging) {
+        s.battery_percent()
+    } else {
+        None
+    };
+    Some((charging, level))
+}
+
 pub fn read(device: &Device, endpoints: &[HidEndpoint]) -> Reading {
     let mut value = Reading::default();
     let s = match Session::open(device, endpoints) {
@@ -371,20 +402,13 @@ pub fn read(device: &Device, endpoints: &[HidEndpoint]) -> Reading {
     let mut notes = Vec::new();
     if !s.dock {
         value.dpi = s.dpi().ok();
-        value.battery = s
-            .send(7, 0x80, &[0; 2])
-            .ok()
-            .map(|r| ((u16::from(r[9]) * 100 + 127) / 255) as u8);
+        value.battery = s.battery_percent();
         if value.dpi.is_none() && value.battery.is_none() {
             value.note =
                 "No mouse readings. Wake the mouse and close other device utilities.".into();
             return value;
         }
-        value.charging = s.send(7, 0x84, &[0; 2]).ok().and_then(|r| match r[9] {
-            0 => Some(false),
-            1 => Some(true),
-            _ => None,
-        });
+        value.charging = s.charging();
         value.idle = s
             .send(7, 0x83, &[0; 2])
             .ok()
@@ -526,6 +550,24 @@ pub fn apply(device: &Device, endpoints: &[HidEndpoint], change: &Change) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "Read-only: requires a Basilisk V3 Pro. Exit Emerald before probing."]
+    fn basilisk_battery_live() -> Result<(), String> {
+        let mut read = false;
+        for c in crate::hardware::hid::collections()? {
+            let eps = std::slice::from_ref(&c.endpoint);
+            if endpoint(eps).is_none() {
+                continue;
+            }
+            let mouse = basilisk(c.pid, DIRECT_RATES);
+            if let Some((charging, Some(level))) = battery_status(&mouse, eps, None) {
+                println!("{}: {level}%, charging={charging}", mouse.connection);
+                read = true;
+            }
+        }
+        read.then_some(())
+            .ok_or("No valid Basilisk battery reply".into())
+    }
     #[test]
     fn slot_one_is_required() {
         assert_eq!(paired_pid(&[2, 1, 0, 0xab, 0, 255, 255]), Some(WIRELESS));

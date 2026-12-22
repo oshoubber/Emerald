@@ -4,8 +4,10 @@ mod engine;
 mod runtime;
 #[cfg(test)]
 mod tests;
+pub(crate) mod usage;
 
 pub use runtime::Runtime;
+pub(crate) use runtime::source_key;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

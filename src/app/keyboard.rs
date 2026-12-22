@@ -8,7 +8,7 @@ const DEFAULT_KEY: u16 = u16::MAX;
 use crate::keyboard::{KEY_COLUMNS, KEY_ROWS};
 #[path = "keyboard_bindings.rs"]
 mod bindings;
-use bindings::{Category, binding_summary};
+pub(in crate::app) use bindings::{binding_summary, key_change};
 
 #[derive(Clone, Copy, Default)]
 enum Layer {
@@ -52,7 +52,6 @@ impl Layer {
 struct Editor {
     layer: Layer,
     selected: u16,
-    choosing: Option<Category>,
 }
 
 impl Default for Editor {
@@ -60,7 +59,6 @@ impl Default for Editor {
         Self {
             layer: Layer::Standard,
             selected: u16::from(b'A'),
-            choosing: None,
         }
     }
 }
@@ -99,7 +97,6 @@ impl App {
         if let Some(index) = self.keyboard_segments(u, tabs, "assignment layer", &options, current)
         {
             edit.layer = [Layer::Standard, Layer::Hypershift][index];
-            edit.choosing = None;
         }
 
         let board = Rect::from_center_size(layout.center_at(317.), vec2(width, 228. * s));
@@ -138,7 +135,6 @@ impl App {
                 u.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 if response.clicked() {
                     edit.selected = key;
-                    edit.choosing = None;
                 }
                 let name = key_name(key);
                 let tooltip = assignments.get(&key).map_or_else(
@@ -210,80 +206,69 @@ impl App {
                     physical_key,
                 ) {
                     edit.selected = key;
-                    edit.choosing = None;
                 }
             });
             let current = edit.layer.assignments(&cfg).get(&edit.selected).cloned();
-            let saved = Category::of(current.as_ref());
-            let mut category = edit.choosing.unwrap_or(saved);
             if edit.selected == cfg.layer_key && (shifted || !cfg.hypershift.is_empty()) {
                 hint = Some("This key activates Hypershift.");
             } else if shifted && cfg.standard.contains_key(&cfg.layer_key) {
                 hint = Some("Choose a trigger without a Standard assignment.");
             }
-            if hint.is_some() {
-                u.disable();
-            }
-            let mut new = None;
             u.vertical(|u| {
                 field_label(u, "Assignment", key_size);
-                u.set_width(width * 0.38);
-                let picker = ComboBox::from_id_salt("action category")
-                    .width(width * 0.38)
-                    .truncate()
-                    .selected_text(RichText::new(category.label(shifted)).color(ICE))
-                    .show_ui(u, |u| {
-                        for option in Category::ALL {
-                            if u.selectable_value(&mut category, option, option.label(shifted))
-                                .clicked()
-                            {
-                                edit.choosing = (option != saved).then_some(option);
-                                match option {
-                                    Category::Default => new = Some(Assignment::Key(DEFAULT_KEY)),
-                                    Category::Disabled => new = Some(Assignment::Key(0)),
-                                    _ => (),
-                                }
-                            }
-                        }
-                    })
-                    .response;
-                let label = category.label(shifted);
-                picker.widget_info(|| {
-                    WidgetInfo::labeled(
-                        WidgetType::ComboBox,
-                        u.is_enabled(),
-                        format!("Assignment · {label}"),
-                    )
+                let (field, _) =
+                    u.allocate_exact_size(vec2(width * 0.76, (32. * s).max(26.)), Sense::hover());
+                let display = current.as_ref().map(binding_summary).unwrap_or_else(|| {
+                    if shifted {
+                        "Use Standard".into()
+                    } else {
+                        key_name(edit.selected)
+                    }
                 });
-                picker.on_hover_text(label);
-            });
-            let current = current.as_ref().filter(|_| category == saved);
-            if let Some(label) = category.target_label() {
-                u.vertical(|u| {
-                    let width = width * 0.39;
-                    u.set_width(width);
-                    field_label(u, label, key_size);
-                    new = self.binding_picker(u, width, category, current, draft);
-                });
-                if hint.is_none() && new.is_none() {
-                    hint = match category {
-                        Category::Macro if self.prefs.macros.is_empty() => {
-                            Some("Save a macro on the Macros page first.")
-                        }
-                        Category::Profile if self.prefs.profiles.is_empty() => {
-                            Some("Save a profile on the Profiles page first.")
-                        }
-                        _ if current.is_none() => {
-                            Some("Choose a target to change this assignment.")
-                        }
-                        _ => None,
-                    };
+                let available = hint.is_none() && self.overlay.is_none();
+                let (resp, h, down) = hit(
+                    u,
+                    field,
+                    "change key",
+                    &format!("Change assignment · {display}"),
+                );
+                let p = u.painter();
+                glass(
+                    p,
+                    field.shrink(down),
+                    9.,
+                    0.,
+                    if available { h } else { 0. },
+                    c(0x162521),
+                );
+                title(
+                    p,
+                    field.left() + 10.,
+                    field.center().y,
+                    &shortened(p, &display, field.width() - 44., bold(key_size)),
+                    key_size,
+                    if available { WHITE } else { MUTED },
+                );
+                if available {
+                    glyph(
+                        p,
+                        field.right_center() - vec2(17., 0.),
+                        0xe70f,
+                        13.,
+                        mix(MUTED, ACC, h),
+                    );
+                    if resp.clicked() {
+                        self.open_assignment(
+                            u.ctx(),
+                            assignment::Target::Key {
+                                source: edit.selected,
+                                shifted,
+                                current,
+                            },
+                        );
+                    }
                 }
-            }
-            if let Some(binding) = new {
-                edit.layer.assign(&mut cfg, edit.selected, binding);
-                edit.choosing = None;
-            }
+            });
         });
         if let Some(hint) = hint {
             editor.label(RichText::new(hint).size(key_size).color(ORANGE));
@@ -734,7 +719,7 @@ fn key_picker(
     choice
 }
 
-fn key_name(key: u16) -> String {
+pub(in crate::app) fn key_name(key: u16) -> String {
     let label = match key {
         DEFAULT_KEY => "Choose key…",
         0 => "Disabled",

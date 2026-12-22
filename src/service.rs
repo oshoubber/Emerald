@@ -74,6 +74,7 @@ pub enum Job {
     DiscoverSetup,
     RestoreSetup(Vec<Task>),
     PollAudio(String),
+    PollBattery(String, Option<bool>),
     Read(Device),
     Buttons(Device),
     Write(Vec<Task>),
@@ -89,6 +90,7 @@ pub enum Event {
     WaveStopped(String, String),
     Devices(Vec<Device>),
     AudioState(String, Result<hardware::audio::SeirenAudioState, String>),
+    Battery(String, bool, Option<u8>),
     Sample(String, Reading),
     Buttons(String, hardware::mouse_bindings::Buttons),
     Applied {
@@ -293,6 +295,14 @@ pub fn start(ctx: egui::Context, prefs: &crate::storage::Prefs) -> (Sender<Job>,
                     emit(Event::AudioState(key, hardware::audio::read()));
                     continue;
                 }
+                Job::PollBattery(key, previous) => {
+                    if let Some(d) = known.iter().find(|d| d.key == key)
+                        && let Some((charging, level)) = hardware::mouse_battery(d, previous)
+                    {
+                        emit(Event::Battery(key, charging, level));
+                    }
+                    continue;
+                }
                 Job::Scan(_) | Job::DiscoverSetup => match hardware::discover() {
                     Ok(mut devices) => {
                         devices.sort_by_key(|d| {
@@ -343,6 +353,7 @@ pub fn start(ctx: egui::Context, prefs: &crate::storage::Prefs) -> (Sender<Job>,
                         .collect();
                     for (d, changes) in tasks {
                         let mut sent = vec![];
+                        let mut held_outputs = Vec::new();
                         let mut lines = vec![];
                         let mut warn = false;
                         let mut keyboard = None;
@@ -395,7 +406,14 @@ pub fn start(ctx: egui::Context, prefs: &crate::storage::Prefs) -> (Sender<Job>,
                                 hardware::apply(&d, op)
                             };
                             match result {
-                                Ok(()) => sent.push(op.clone()),
+                                Ok(()) => {
+                                    if let Change::MouseButton(edit) = op
+                                        && edit.output_down()
+                                    {
+                                        held_outputs.push(*edit);
+                                    }
+                                    sent.push(op.clone());
+                                }
                                 Err(e) => {
                                     // Chroma streams can overwrite the shared reply before GET_FEATURE.
                                     // Never resend the setter. Reconcile against effective state instead.
@@ -489,6 +507,16 @@ pub fn start(ctx: egui::Context, prefs: &crate::storage::Prefs) -> (Sender<Job>,
                                     power.levels.insert(d.key.clone(), level);
                                 }
                                 confirmed.push(op);
+                            }
+                        }
+                        // Sample again after device readback. Report a possible stuck
+                        // key separately from the confirmed assignment, without a retry.
+                        for edit in held_outputs {
+                            if edit.output_down()
+                                && let Some(note) = edit.output_warning()
+                            {
+                                lines.push(note);
+                                warn = true;
                             }
                         }
                         if matches!(changes.as_slice(), [Change::TimedWave(_)]) {

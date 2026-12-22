@@ -54,6 +54,21 @@ pub(super) fn remember(devices: &mut Vec<Device>, prefs: &mut Prefs) -> bool {
     changed
 }
 
+// The charging puck does not enumerate as another device. Only display
+// telemetry from the live mouse on this exact dock's radio slot.
+pub(super) fn battery_mouse<'a>(selected: &'a Device, devices: &'a [Device]) -> Option<&'a Device> {
+    if selected.basilisk() && selected.pid == 0xab {
+        return (!selected.waiting).then_some(selected);
+    }
+    if selected.kind != Kind::Dock || selected.pid != 0xa4 || selected.paired_mouse != Some(0xab) {
+        return None;
+    }
+    let parent = selected.key.strip_suffix("|00a4|")?;
+    devices.iter().find(|d| {
+        !d.waiting && d.basilisk() && d.pid == 0xab && d.key.strip_suffix("|00ab|") == Some(parent)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -65,6 +80,24 @@ mod tests {
             paired_mouse,
             ..Default::default()
         }
+    }
+    #[test]
+    fn battery_follows_only_the_live_mouse_on_this_dock() {
+        let mouse = Device {
+            key: "one|00ab|".into(),
+            kind: Kind::Mouse,
+            pid: 0xab,
+            ..Default::default()
+        };
+        let mut devices = [mouse];
+        let matched = dock("one", Some(0xab));
+        assert_eq!(battery_mouse(&matched, &devices), Some(&devices[0]));
+        assert_eq!(battery_mouse(&devices[0], &devices), Some(&devices[0]));
+        assert!(battery_mouse(&dock("two", Some(0xab)), &devices).is_none());
+        assert!(battery_mouse(&dock("one", None), &devices).is_none());
+        devices[0].waiting = true;
+        assert!(battery_mouse(&matched, &devices).is_none());
+        assert!(battery_mouse(&devices[0], &devices).is_none());
     }
     #[test]
     fn sleep_restart_wake_keep_identity_without_granting_write_access() {

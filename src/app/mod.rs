@@ -8,6 +8,7 @@ use crate::{
 };
 use egui::*;
 use ui::*;
+pub(crate) mod assignment;
 mod devices;
 mod frame;
 mod gamepad;
@@ -68,6 +69,7 @@ impl ChoiceMenu {
 }
 #[derive(Clone)]
 enum Overlay {
+    Assignment(Box<assignment::Editor>),
     Scenes,
     Pairing,
     LightingBatch,
@@ -93,6 +95,8 @@ struct Draft {
     refresh_mouse: bool,
     live: Reading,
     sampled_at: Option<f64>,
+    charge_poll_after: f64,
+    level_poll_after: f64,
     buttons_read_at: Option<f64>,
     previous_wave: Option<u8>,
     staged: Vec<Change>,
@@ -109,6 +113,8 @@ impl Default for Draft {
             live: Default::default(),
             controller: None,
             sampled_at: None,
+            charge_poll_after: 0.,
+            level_poll_after: 0.,
             buttons_read_at: None,
             lighting_paused: false,
             power_status: service::PowerStatus::On,
@@ -123,7 +129,38 @@ impl Default for Draft {
         }
     }
 }
+#[test]
+fn docking_updates_just_the_battery_between_full_reads() {
+    let mut draft = Draft::default();
+    draft.live.dpi = Some((700, 700));
+    draft.live.timed_wave = Some(75);
+    draft.edit(Change::Rate(500));
+    draft.update_battery(false, Some(6), 0.);
+    draft.update_battery(true, None, 2.);
+    assert_eq!(
+        (draft.live.battery, draft.live.charging),
+        (Some(6), Some(true))
+    );
+    draft.update_battery(true, Some(9), 30.);
+    draft.update_battery(false, None, 32.);
+    assert_eq!(
+        (draft.live.battery, draft.live.charging),
+        (Some(9), Some(false))
+    );
+    assert_eq!(draft.live.dpi, Some((700, 700)));
+    assert_eq!(draft.live.timed_wave, Some(75));
+    assert_eq!(draft.staged, [Change::Rate(500)]);
+    assert!(draft.sampled_at.is_none());
+}
+
 impl Draft {
+    fn update_battery(&mut self, charging: bool, level: Option<u8>, time: f64) {
+        self.live.charging = Some(charging);
+        if let Some(percent) = level {
+            self.live.battery = Some(percent);
+            self.level_poll_after = time + 30.;
+        }
+    }
     fn applied(&mut self, op: &Change) {
         self.staged.retain(|c| c != op);
         service::set(&mut self.applied, op.clone());
@@ -647,7 +684,10 @@ impl App {
         if matches!(m, Overlay::Info(_)) {
             self.info_opened_at = ctx.input(|i| i.time);
         }
-        if matches!(m, Overlay::Macro(_) | Overlay::DeleteMacro(_)) && self.runtime.take().is_some()
+        if matches!(
+            m,
+            Overlay::Macro(_) | Overlay::DeleteMacro(_) | Overlay::Assignment(_)
+        ) && self.runtime.take().is_some()
         {
             // Release the global hotkeys and return Raw Input to the recorder.
             self.resume_shortcuts = true;
@@ -911,6 +951,16 @@ impl App {
                     self.devices = devs;
                     self.studio_snapshot(ctx);
                 }
+                Update::Battery(key, charging, level) => {
+                    if self
+                        .devices
+                        .iter()
+                        .any(|d| d.key == key && d.basilisk() && !d.waiting)
+                        && let Some(draft) = self.drafts.get_mut(&key)
+                    {
+                        draft.update_battery(charging, level, time);
+                    }
+                }
                 Update::AudioState(key, state) => {
                     self.audio_poll_after = time + 2.;
                     if let Some(s) = self.drafts.get_mut(&key) {
@@ -932,6 +982,10 @@ impl App {
                     }
                     let s = self.drafts.entry(key.clone()).or_default();
                     s.sampled_at = Some(time);
+                    if v.battery.is_some() {
+                        s.level_poll_after = time + 30.;
+                        s.charge_poll_after = time + 2.;
+                    }
                     if v.buttons.profile.is_some() || !v.buttons.note.is_empty() {
                         s.buttons_read_at = Some(time);
                     } else {
@@ -1184,6 +1238,14 @@ impl App {
         }
         let info = matches!(self.overlay, Some(Overlay::Info(_)));
         if !self.busy
+            && self.page == Page::Devices
+            && !self.settings
+            && !crate::windows::tray::background()
+            && !ctx.input(|i| i.viewport().minimized.unwrap_or(false))
+        {
+            self.poll_mouse_power(ctx, time);
+        }
+        if !self.busy
             && (self.wave_launch.is_some()
                 || (!self.pending_setup.is_empty() && time < 300.)
                 || (!crate::windows::tray::background()
@@ -1226,6 +1288,32 @@ impl App {
                 (discover_after - time).clamp(0.3, interval),
             ));
         }
+    }
+
+    fn poll_mouse_power(&mut self, ctx: &Context, time: f64) {
+        let Some(mouse) = self
+            .devices
+            .iter()
+            .find(|d| d.key == self.device)
+            .and_then(|d| inventory::battery_mouse(d, &self.devices))
+        else {
+            return;
+        };
+        let Some(draft) = self.drafts.get_mut(&mouse.key) else {
+            return;
+        };
+        if time >= draft.charge_poll_after {
+            // Only request the percentage on a transition or a slow refresh.
+            let previous = draft
+                .live
+                .charging
+                .filter(|_| draft.live.battery.is_some() && time < draft.level_poll_after);
+            draft.charge_poll_after = time + 2.;
+            let _ = self.tx.send(Job::PollBattery(mouse.key.clone(), previous));
+        }
+        ctx.request_repaint_after(Duration::from_secs_f64(
+            (draft.charge_poll_after - time).clamp(0.05, 2.),
+        ));
     }
 
     fn poll_device(&mut self, ctx: &Context, time: f64) {

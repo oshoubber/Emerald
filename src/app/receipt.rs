@@ -149,7 +149,16 @@ pub(super) fn progress(u: &Ui, r: Rect, s: f32, reduced: bool) {
 
 pub(super) fn result(u: &Ui, r: Rect, s: f32, message: &str, warn: bool) -> bool {
     let text = if warn {
-        if message.starts_with("Lighting stopped ·") {
+        if message
+            .lines()
+            .any(|line| line.starts_with("Key still held ·"))
+        {
+            "Key still held"
+        } else if message.contains(" · Stop scrolling and release ") {
+            "Stop scrolling"
+        } else if message.contains(" · Release the mouse button and release ") {
+            "Release the button"
+        } else if message.starts_with("Lighting stopped ·") {
             "Lighting stopped"
         } else {
             "Change unconfirmed"

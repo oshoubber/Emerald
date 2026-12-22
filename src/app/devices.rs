@@ -6,7 +6,7 @@ mod controller_map;
 #[path = "controller_panel.rs"]
 mod controller_panel;
 #[path = "keyboard.rs"]
-mod keyboard_ui;
+pub(super) mod keyboard_ui;
 #[path = "microphone.rs"]
 mod microphone;
 #[path = "mouse_customize.rs"]
@@ -185,6 +185,34 @@ impl App {
                 draft.result = Some(("Lighting · Streaming from Emerald".into(), false));
                 let age = if state == "expired" { 6 } else { 1 };
                 draft.result_since = Some(std::time::Instant::now() - Duration::from_secs(age));
+            }
+        }
+        #[cfg(feature = "visual-fixtures")]
+        if self.isolated_capture
+            && self.capture.is_some()
+            && self.overlay.is_none()
+            && std::env::args().any(|arg| arg == "--assignment-fixture")
+            && (d.basilisk() || d.blackwidow())
+        {
+            let target = if d.basilisk() {
+                draft.live.buttons = crate::hardware::mouse_bindings::captured_buttons();
+                draft.buttons_read_at = Some(time);
+                let edit = draft
+                    .live
+                    .buttons
+                    .edit(3, false, crate::hardware::mouse_bindings::Action::Mouse(3))
+                    .unwrap();
+                assignment::Target::Mouse(edit)
+            } else {
+                assignment::Target::Key {
+                    source: 65,
+                    shifted: false,
+                    current: None,
+                }
+            };
+            self.open_assignment(u.ctx(), target);
+            if let Some(Overlay::Assignment(editor)) = &mut self.overlay {
+                editor.preview();
             }
         }
         let mut tabs = available_tabs(&d);
@@ -449,24 +477,20 @@ impl App {
         };
         let font = bold((14. * s).max(12.));
         let interface = shortened(p, interface, 134. * s, font.clone());
-        let battery_level = draft
-            .controller
-            .as_ref()
-            .and_then(|e| e.profile.as_ref()?.battery)
-            .or(draft.live.battery);
-        let battery = battery_level.map(|value| {
-            if draft
-                .controller
-                .as_ref()
-                .and_then(|e| e.profile.as_ref()?.charging)
-                .or(draft.live.charging)
-                == Some(true)
-            {
-                format!("{value}% charging")
-            } else {
-                format!("{value}%")
-            }
-        });
+        let controller = draft.controller.as_ref().and_then(|e| e.profile.as_ref());
+        let docked = inventory::battery_mouse(d, &self.devices)
+            .filter(|_| d.kind == Kind::Dock)
+            .and_then(|mouse| self.drafts.get(&mouse.key))
+            .filter(|mouse| mouse.live.charging == Some(true));
+        let live = &docked.unwrap_or(draft).live;
+        let battery_level = controller.and_then(|p| p.battery).or(live.battery);
+        let charging = controller.and_then(|p| p.charging).or(live.charging) == Some(true);
+        let battery = match (battery_level, charging) {
+            (Some(value), true) => Some(format!("{value}% charging")),
+            (None, true) => Some("Charging".to_owned()),
+            (Some(value), false) => Some(format!("{value}%")),
+            (None, false) => None,
+        };
         let z = s.max(0.89);
         let width_of = |text: &str| {
             p.layout_no_wrap(text.to_owned(), font.clone(), WHITE)
@@ -490,13 +514,17 @@ impl App {
         );
         title(p, x + 22. * z, center.y, &interface, font.size, MUTED);
         x += connection_w;
-        if let (Some(text), Some(level)) = (battery, battery_level) {
-            let ink = if level <= 20 && draft.live.charging != Some(true) {
+        if let Some(text) = battery {
+            let ink = if battery_level.is_some_and(|level| level <= 20) && !charging {
                 ORANGE
             } else {
                 JADE
             };
-            battery_symbol(p, pos2(x, center.y), z, level, ink);
+            if let Some(level) = battery_level {
+                battery_symbol(p, pos2(x, center.y), z, level, ink);
+            } else {
+                glyph(p, pos2(x + 12. * z, center.y), 0xe945, 16. * z, ink);
+            }
             title(p, x + 32. * z, center.y, &text, font.size, ink);
             x += battery_w;
         }
