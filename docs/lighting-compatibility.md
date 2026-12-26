@@ -8,7 +8,8 @@ Search for your model and match the connection. A keyboard may have different pr
 | Lighting | Basic effects and brightness. The available effects vary. Studio and per-key editing require a separate zone map. |
 | DPI, polling, sleep | Experimental mouse controls. Battery readings depend on the connection. |
 | Mouse + lighting | Basilisk V3 Pro controls, including button assignments. The Mouse Dock Pro can also expose a paired mouse. |
-| Keys + lighting | BlackWidow Elite lighting, key assignments and software keyboard controls. |
+| Keys | Software assignments, macros, Turbo, Snap Tap and Gaming Mode for standard Windows key events. These affect all keyboards while active. |
+| Keys + lighting | The same software controls plus hardware lighting. Studio uses the layout listed for that USB ID. |
 | Controller (experimental) | Onboard assignments and tuning in PC mode, subject to firmware support. See [Wolverine setup](wolverine.md). |
 | Dock + lighting | Mouse Dock Pro lighting and paired mouse discovery. |
 
@@ -16,9 +17,15 @@ Search for your model and match the connection. A keyboard may have different pr
 
 **Wolverine controllers** have an interactive button map. [V3 and V4 PC connections](wolverine.md) have experimental onboard controls. USB IDs follow the [original Wolverine](https://www.pcgamingwiki.com/wiki/Controller%3ARazer_Wolverine), [V2](https://www.pcgamingwiki.com/wiki/Controller%3ARazer_Wolverine_V2) and [V3](https://www.pcgamingwiki.com/wiki/Controller%3ARazer_Wolverine_V3) hardware tables and the [V3 Pro receiver report](https://github.com/openrazer/openrazer/issues/2672). A receiver entry identifies the USB adapter. It cannot confirm that the controller is awake or paired.
 
+## Keyboard Studio coverage
+
+The 53 keyboard and keypad connections with lighting include 38 ANSI key maps, two keypad maps, six numbered LED grids, five zone layouts and two whole-board controls. Cable and receiver IDs count separately. A grid identifies hardware coordinates where the key legends are uncertain. Some cells may be unused. The new layouts are experimental and require a compatible lighting interface in Windows. A software-only entry has no supported hardware lighting commands.
+
+The maps use the [OpenRazer keyboard definitions](https://github.com/openrazer/openrazer/blob/master/daemon/openrazer_daemon/hardware/keyboards.py), [custom frame protocol](https://github.com/openrazer/openrazer/blob/master/driver/razerkbd_driver.c) and [OpenRGB key positions](https://github.com/CalcProgrammer1/OpenRGB/blob/master/Controllers/RazerController/RazerDevices.cpp).
+
 ## Catalog
 
-The catalog has 73 IDs with lighting controls, 7 with experimental mouse controls, 11 experimental controller connections and 211 with previews or mode guidance only. If you see **Detected only** on an ID with controls, include the exact connection, USB ID and model in your [report](https://github.com/oshoubber/Emerald/issues). Omit serial numbers.
+The catalog has 79 IDs with lighting controls, 72 with keyboard controls only, 7 with experimental mouse controls, 11 experimental controller connections and 133 with previews or mode guidance only. If you see **Detected only** on an ID with controls, include the exact connection, USB ID and model in your [report](https://github.com/oshoubber/Emerald/issues). Omit serial numbers.
 
 <details>
 <summary>How to read the technical columns</summary>
@@ -91,7 +98,7 @@ The comparison uses [OpenRGB detection and controller data at 86938c5](https://g
 | 0x007B | Razer Viper Ultimate | Receiver | Preview only | 0/1/2 | Detection only in reference data |
 | 0x007C | Razer DeathAdder V2 Pro | Cable | Preview only | 0/1/2 | Detection only in reference data |
 | 0x007D | Razer DeathAdder V2 Pro | Receiver | Preview only | 0/1/2 | Detection only in reference data |
-| 0x007E | Razer Mouse Dock | USB | Preview only | 0/1/2 | Detection only in reference data |
+| 0x007E | Razer Mouse Dock | USB | Lighting | 0/1/2 | Experimental single-zone Studio, brightness, static, breathing, spectrum and off. See [dock capabilities](https://github.com/openrazer/openrazer/blob/master/daemon/openrazer_daemon/hardware/accessory.py#L71-L107). |
 | 0x0080 | Razer Pro Click | Cable | Preview only | — | No OpenRGB match |
 | 0x0083 | Razer Basilisk X HyperSpeed | USB | Preview only | — | No OpenRGB match |
 | 0x0084 | Razer DeathAdder V2 | USB | Preview only | 0/1/2 | Detection only in reference data |
@@ -157,132 +164,132 @@ The comparison uses [OpenRGB detection and controller data at 86938c5](https://g
 | 0x00E0 | Razer Orochi V2 2026 | Receiver | Preview only | — | No OpenRGB match |
 | 0x00E5 | Razer Viper V4 Pro | Cable | Preview only | — | No OpenRGB match |
 | 0x00E6 | Razer Viper V4 Pro | Receiver | Preview only | — | No OpenRGB match |
-| 0x00F1 | Razer Mouse Dock V2 Pro | USB | Preview only | 3/c/1 | Detection only in reference data |
-| 0x010D | Razer BlackWidow Ultimate 2012 | USB | Preview only | — | No OpenRGB match |
-| 0x010E | Razer BlackWidow Classic (Alternate) | USB | Preview only | — | No OpenRGB match |
-| 0x010F | Razer Anansi | USB | Preview only | — | No OpenRGB match |
-| 0x0111 | Razer Nostromo | USB | Preview only | — | No OpenRGB match |
-| 0x0113 | Razer Orbweaver | USB | Preview only | — | No OpenRGB match |
-| 0x0118 | Razer DeathStalker (Essential) | USB | Preview only | — | No OpenRGB match |
-| 0x011A | Razer BlackWidow Ultimate 2013 | USB | Preview only | — | No OpenRGB match |
-| 0x011B | Razer BlackWidow Stealth | USB | Preview only | — | No OpenRGB match |
-| 0x011C | Razer BlackWidow Tournament Edition 2014 | USB | Preview only | — | No OpenRGB match |
-| 0x0201 | Razer Tartarus | USB | Preview only | — | No OpenRGB match |
-| 0x0202 | Razer DeathStalker Expert | USB | Preview only | — | No OpenRGB match |
-| 0x0203 | Razer BlackWidow Chroma | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x0204 | Razer DeathStalker Chroma | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x0205 | Razer Blade Stealth | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x0207 | Razer Orbweaver Chroma | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x0208 | Razer Tartarus Chroma | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x0209 | Razer BlackWidow Tournament Edition Chroma | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x020F | Razer Blade QHD | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x0210 | Razer Blade Pro (Late 2016) | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x0211 | Razer BlackWidow Chroma (Overwatch) | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x0214 | Razer BlackWidow Ultimate 2016 | USB | Preview only | — | No OpenRGB match |
+| 0x00F1 | Razer Mouse Dock V2 Pro | USB | Lighting | 3/c/1 | Experimental onboard effects and brightness based on [OpenRazer protocol details](https://github.com/openrazer/openrazer/blob/master/driver/razeraccessory_driver.c). Eight Studio zones. No paired mouse controls. |
+| 0x010D | Razer BlackWidow Ultimate 2012 | USB | Keys | — | No OpenRGB match |
+| 0x010E | Razer BlackWidow Classic (Alternate) | USB | Keys | — | No OpenRGB match |
+| 0x010F | Razer Anansi | USB | Keys | — | No OpenRGB match |
+| 0x0111 | Razer Nostromo | USB | Keys | — | No OpenRGB match |
+| 0x0113 | Razer Orbweaver | USB | Keys | — | No OpenRGB match |
+| 0x0118 | Razer DeathStalker (Essential) | USB | Keys | — | No OpenRGB match |
+| 0x011A | Razer BlackWidow Ultimate 2013 | USB | Keys | — | No OpenRGB match |
+| 0x011B | Razer BlackWidow Stealth | USB | Keys | — | No OpenRGB match |
+| 0x011C | Razer BlackWidow Tournament Edition 2014 | USB | Keys | — | No OpenRGB match |
+| 0x0201 | Razer Tartarus | USB | Keys | — | No OpenRGB match |
+| 0x0202 | Razer DeathStalker Expert | USB | Keys | — | No OpenRGB match |
+| 0x0203 | Razer BlackWidow Chroma | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x0204 | Razer DeathStalker Chroma | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x0205 | Razer Blade Stealth | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x0207 | Razer Orbweaver Chroma | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x0208 | Razer Tartarus Chroma | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x0209 | Razer BlackWidow Tournament Edition Chroma | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x020F | Razer Blade QHD | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x0210 | Razer Blade Pro (Late 2016) | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x0211 | Razer BlackWidow Chroma (Overwatch) | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x0214 | Razer BlackWidow Ultimate 2016 | USB | Keys | — | No OpenRGB match |
 | 0x0215 | Razer Core | USB | Preview only | 0/ff00/1 | Detection only in reference data |
-| 0x0216 | Razer BlackWidow X Chroma | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x0217 | Razer BlackWidow X Ultimate | USB | Preview only | — | No OpenRGB match |
-| 0x021A | Razer BlackWidow X Tournament Edition Chroma | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x021E | Razer Ornata Chroma | USB | Lighting | 2/1/2 | Keyboard lighting |
-| 0x021F | Razer Ornata | USB | Preview only | — | No OpenRGB match |
-| 0x0220 | Razer Blade Stealth (Late 2016) | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x0221 | Razer BlackWidow Chroma V2 | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x0224 | Razer Blade (Late 2016) | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x0225 | Razer Blade Pro (2017) | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x0226 | Razer Huntsman Elite | USB | Lighting | 2/1/2 | Keyboard lighting |
-| 0x0227 | Razer Huntsman | USB | Lighting | 2/1/2 | Keyboard lighting |
-| 0x0228 | Razer BlackWidow Elite | USB | Keys + lighting | 2/1/2 | Device-specific implementation |
-| 0x022A | Razer Cynosa Chroma | USB | Lighting | 2/1/2 | Keyboard lighting |
-| 0x022B | Razer Tartarus V2 | USB | Lighting | 2/1/2 | Extended lighting, test pending |
-| 0x022C | Razer Cynosa Chroma Pro | USB | Lighting | — | Emerald implementation |
-| 0x022D | Razer Blade Stealth (Mid 2017) | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x022F | Razer Blade Pro FullHD (2017) | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x0232 | Razer Blade Stealth (Late 2017) | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x0233 | Razer Blade 15 (2018) | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x0234 | Razer Blade Pro 17 (2019) | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x0235 | Razer BlackWidow Lite (2018) | USB | Preview only | — | No OpenRGB match |
-| 0x0237 | Razer BlackWidow Essential | USB | Lighting | — | Emerald implementation |
-| 0x0239 | Razer Blade Stealth (2019) | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x023A | Razer Blade 15 Advanced (2019) | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x023B | Razer Blade 15 Base (2018) | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x023F | Razer Cynosa Lite | USB | Lighting | 2/1/2 | Extended lighting, test pending |
-| 0x0240 | Razer Blade 15 Mercury (2018) | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x0241 | Razer BlackWidow (2019) | USB | Lighting | 2/1/2 | Keyboard lighting |
-| 0x0243 | Razer Huntsman Tournament Edition | USB | Lighting | 2/1/2 | Keyboard lighting |
-| 0x0244 | Razer Tartarus Pro | USB | Lighting | 2/1/2 | Extended lighting, test pending |
-| 0x0245 | Razer Blade 15 Mercury (Mid 2019) | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x0246 | Razer Blade 15 Base (Mid 2019) | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x024A | Razer Blade Stealth (Late 2019) | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x024B | Razer Blade Advanced (Late 2019) | USB | Preview only | — | No OpenRGB match |
-| 0x024C | Razer Blade Pro (Late 2019) | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x024D | Razer Blade 15 Studio Edition (2019) | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x024E | Razer BlackWidow V3 | USB | Lighting | 3/c/1 | Keyboard lighting |
-| 0x0252 | Razer Blade Stealth (Early 2020) | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x0253 | Razer Blade 15 Advanced (2020) | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x0255 | Razer Blade 15 Base (Early 2020) | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x0256 | Razer Blade Pro 17 (Early 2020) | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x0257 | Razer Huntsman Mini | USB | Lighting | 2/1/2 | Keyboard lighting |
-| 0x0258 | Razer BlackWidow V3 Mini HyperSpeed | Cable | Lighting | 3/c/1 | Keyboard lighting |
-| 0x0259 | Razer Blade Stealth (Late 2020) | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x025A | Razer BlackWidow V3 Pro | Cable | Lighting | 2/1/2 | Keyboard lighting |
-| 0x025C | Razer BlackWidow V3 Pro | Receiver | Lighting | 3/c/1 | Keyboard lighting |
-| 0x025D | Razer Ornata V2 | USB | Lighting | 2/1/2 | Keyboard lighting |
-| 0x025E | Razer Cynosa V2 | USB | Lighting | 2/1/2 | Keyboard lighting |
-| 0x0266 | Razer Huntsman V2 Analog | USB | Lighting | 3/c/1 | Keyboard lighting |
-| 0x0268 | Razer Blade 15 Base (Late 2020) | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x0269 | Razer Huntsman Mini (JP) | USB | Lighting | — | Emerald implementation |
-| 0x026A | Razer Book 13 (2020) | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x026B | Razer Huntsman V2 TKL | USB | Lighting | 3/c/1 | Keyboard lighting |
-| 0x026C | Razer Huntsman V2 | USB | Lighting | 3/c/1 | Keyboard lighting |
-| 0x026D | Razer Blade 15 Advanced (Early 2021) | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x026E | Razer Blade 17 Pro (Early 2021) | USB | Preview only | — | No OpenRGB match |
-| 0x026F | Razer Blade 15 Base (Early 2021) | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x0270 | Razer Blade 14 (2021) | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x0271 | Razer BlackWidow V3 Mini HyperSpeed | Receiver | Lighting | 3/c/1 | Extended lighting, test pending |
-| 0x0276 | Razer Blade 15 Advanced (Mid 2021) | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x0279 | Razer Blade 17 Pro (Mid 2021) | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x0282 | Razer Huntsman Mini Analog | USB | Lighting | 3/c/1 | Keyboard lighting |
-| 0x0287 | Razer BlackWidow V4 | USB | Lighting | 3/1/0, 3/c/1 | Keyboard lighting |
-| 0x028A | Razer Blade 15 Advanced (Early 2022) | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x028B | Razer Blade 17 (2022) | USB | Preview only | — | No OpenRGB match |
-| 0x028C | Razer Blade 14 (2022) | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x028D | Razer BlackWidow V4 Pro | USB | Lighting | 3/1/0, 3/c/1 | Keyboard lighting |
-| 0x028F | Razer Ornata V3 | USB | Lighting | 2/1/2 | Extended lighting, test pending |
-| 0x0290 | Razer DeathStalker V2 Pro | Receiver | Lighting | 2/1/2 | Extended lighting, test pending |
-| 0x0292 | Razer DeathStalker V2 Pro | Cable | Lighting | 3/c/1 | Keyboard lighting |
-| 0x0293 | Razer BlackWidow V4 X | USB | Lighting | 2/1/2 | Extended lighting, test pending |
-| 0x0294 | Razer Ornata V3 X | USB | Lighting | 2/1/2 | Extended lighting, test pending |
-| 0x0295 | Razer DeathStalker V2 | USB | Lighting | 3/c/1 | Keyboard lighting |
-| 0x0296 | Razer DeathStalker V2 Pro TKL | Receiver | Lighting | 2/1/2 | Extended lighting, test pending |
-| 0x0298 | Razer DeathStalker V2 Pro TKL | Cable | Lighting | 3/c/1 | Keyboard lighting |
-| 0x029D | Razer Blade 14 (2023) | USB | Preview only | 2/1/2 | Detection only in reference data |
-| 0x029E | Razer Blade 15 (2023) | USB | Preview only | — | No OpenRGB match |
-| 0x029F | Razer Blade 16 (2023) | USB | Preview only | — | No OpenRGB match |
-| 0x02A0 | Razer Blade 18 (2023) | USB | Preview only | — | No OpenRGB match |
-| 0x02A1 | Razer Ornata V3 | USB | Lighting | 2/1/2 | Keyboard lighting |
-| 0x02A2 | Razer Ornata V3 X | USB | Lighting | 2/1/2 | Extended lighting, test pending |
-| 0x02A3 | Razer Ornata V3 Tenkeyless | USB | Lighting | 2/1/2 | Keyboard lighting |
-| 0x02A5 | Razer BlackWidow V4 75% | USB | Lighting | 3/1/0 | Keyboard lighting |
-| 0x02A6 | Razer Huntsman V3 Pro | USB | Lighting | 3/c/1 | Keyboard lighting |
-| 0x02A7 | Razer Huntsman V3 Pro TKL | USB | Lighting | 3/c/1 | Extended lighting, test pending |
-| 0x02B0 | Razer Huntsman V3 Pro Mini | USB | Lighting | — | Emerald implementation |
-| 0x02B6 | Razer Blade 14 (2024) | USB | Preview only | — | No OpenRGB match |
-| 0x02B8 | Razer Blade 18 (2024) | USB | Preview only | — | No OpenRGB match |
-| 0x02B9 | Razer BlackWidow V4 Mini HyperSpeed | Cable | Lighting | — | Emerald implementation |
-| 0x02BA | Razer BlackWidow V4 Mini HyperSpeed | Receiver | Preview only | — | No OpenRGB match |
-| 0x02C5 | Razer Blade 14 (2025) | USB | Preview only | — | No OpenRGB match |
-| 0x02C6 | Razer Blade 16 (2025) | USB | Preview only | — | No OpenRGB match |
-| 0x02C7 | Razer Blade 18 (2025) | USB | Preview only | — | No OpenRGB match |
-| 0x02CD | Razer Joro | USB | Lighting | — | Emerald implementation |
-| 0x02CF | Razer Huntsman V3 Pro 8KHz | USB | Preview only | — | No OpenRGB match |
-| 0x02D2 | Razer BlackWidow V4 Low-profile Tenkeyless HyperSpeed | Receiver | Lighting | 2/1/2 | Extended lighting, test pending |
-| 0x02D4 | Razer BlackWidow V4 Low-profile Tenkeyless HyperSpeed | Cable | Lighting | 3/c/1 | Keyboard lighting |
-| 0x02D5 | Razer BlackWidow V4 Tenkeyless HyperSpeed | Receiver | Lighting | 2/1/2 | Extended lighting, test pending |
-| 0x02D7 | Razer BlackWidow V4 Tenkeyless HyperSpeed | Cable | Lighting | 3/c/1 | Keyboard lighting |
-| 0x02E0 | Razer Blade 16 (2026) | USB | Preview only | — | No OpenRGB match |
-| 0x02E1 | Razer Blade 18 (2026) | USB | Preview only | — | No OpenRGB match |
-| 0x02E3 | Razer Reclusa X Mini 65% | USB | Preview only | — | No OpenRGB match |
-| 0x02EA | Razer Huntsman V3 HE Magnetic Tenkeyless 8KHz | USB | Preview only | — | No OpenRGB match |
+| 0x0216 | Razer BlackWidow X Chroma | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x0217 | Razer BlackWidow X Ultimate | USB | Keys | — | No OpenRGB match |
+| 0x021A | Razer BlackWidow X Tournament Edition Chroma | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x021E | Razer Ornata Chroma | USB | Keys + lighting | 2/1/2 | Studio · ANSI keys (experimental) |
+| 0x021F | Razer Ornata | USB | Keys | — | No OpenRGB match |
+| 0x0220 | Razer Blade Stealth (Late 2016) | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x0221 | Razer BlackWidow Chroma V2 | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x0224 | Razer Blade (Late 2016) | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x0225 | Razer Blade Pro (2017) | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x0226 | Razer Huntsman Elite | USB | Keys + lighting | 2/1/2 | Studio · ANSI keys (experimental) |
+| 0x0227 | Razer Huntsman | USB | Keys + lighting | 2/1/2 | Studio · ANSI keys (experimental) |
+| 0x0228 | Razer BlackWidow Elite | USB | Keys + lighting | 2/1/2 | Studio · ANSI keys |
+| 0x022A | Razer Cynosa Chroma | USB | Keys + lighting | 2/1/2 | Studio · ANSI keys (experimental) |
+| 0x022B | Razer Tartarus V2 | USB | Keys + lighting | 2/1/2 | Studio · Keypad (experimental) |
+| 0x022C | Razer Cynosa Chroma Pro | USB | Keys + lighting | — | Studio · ANSI keys (experimental) |
+| 0x022D | Razer Blade Stealth (Mid 2017) | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x022F | Razer Blade Pro FullHD (2017) | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x0232 | Razer Blade Stealth (Late 2017) | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x0233 | Razer Blade 15 (2018) | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x0234 | Razer Blade Pro 17 (2019) | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x0235 | Razer BlackWidow Lite (2018) | USB | Keys | — | No OpenRGB match |
+| 0x0237 | Razer BlackWidow Essential | USB | Keys + lighting | — | Studio · Whole keyboard |
+| 0x0239 | Razer Blade Stealth (2019) | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x023A | Razer Blade 15 Advanced (2019) | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x023B | Razer Blade 15 Base (2018) | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x023F | Razer Cynosa Lite | USB | Keys + lighting | 2/1/2 | Studio · Whole keyboard |
+| 0x0240 | Razer Blade 15 Mercury (2018) | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x0241 | Razer BlackWidow (2019) | USB | Keys + lighting | 2/1/2 | Studio · ANSI keys (experimental) |
+| 0x0243 | Razer Huntsman Tournament Edition | USB | Keys + lighting | 2/1/2 | Studio · ANSI keys (experimental) |
+| 0x0244 | Razer Tartarus Pro | USB | Keys + lighting | 2/1/2 | Studio · Keypad (experimental) |
+| 0x0245 | Razer Blade 15 Mercury (Mid 2019) | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x0246 | Razer Blade 15 Base (Mid 2019) | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x024A | Razer Blade Stealth (Late 2019) | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x024B | Razer Blade Advanced (Late 2019) | USB | Keys | — | No OpenRGB match |
+| 0x024C | Razer Blade Pro (Late 2019) | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x024D | Razer Blade 15 Studio Edition (2019) | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x024E | Razer BlackWidow V3 | USB | Keys + lighting | 3/c/1 | Studio · ANSI keys (experimental) |
+| 0x0252 | Razer Blade Stealth (Early 2020) | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x0253 | Razer Blade 15 Advanced (2020) | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x0255 | Razer Blade 15 Base (Early 2020) | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x0256 | Razer Blade Pro 17 (Early 2020) | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x0257 | Razer Huntsman Mini | USB | Keys + lighting | 2/1/2 | Studio · ANSI keys (experimental) |
+| 0x0258 | Razer BlackWidow V3 Mini HyperSpeed | Cable | Keys + lighting | 3/c/1 | Studio · ANSI keys (experimental) |
+| 0x0259 | Razer Blade Stealth (Late 2020) | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x025A | Razer BlackWidow V3 Pro | Cable | Keys + lighting | 2/1/2 | Studio · ANSI keys (experimental) |
+| 0x025C | Razer BlackWidow V3 Pro | Receiver | Keys + lighting | 3/c/1 | Studio · ANSI keys (experimental) |
+| 0x025D | Razer Ornata V2 | USB | Keys + lighting | 2/1/2 | Studio · ANSI keys (experimental) |
+| 0x025E | Razer Cynosa V2 | USB | Keys + lighting | 2/1/2 | Studio · ANSI keys (experimental) |
+| 0x0266 | Razer Huntsman V2 Analog | USB | Keys + lighting | 3/c/1 | Studio · ANSI keys (experimental) |
+| 0x0268 | Razer Blade 15 Base (Late 2020) | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x0269 | Razer Huntsman Mini (JP) | USB | Keys + lighting | — | Studio · LED grid (experimental) |
+| 0x026A | Razer Book 13 (2020) | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x026B | Razer Huntsman V2 TKL | USB | Keys + lighting | 3/c/1 | Studio · ANSI keys (experimental) |
+| 0x026C | Razer Huntsman V2 | USB | Keys + lighting | 3/c/1 | Studio · ANSI keys (experimental) |
+| 0x026D | Razer Blade 15 Advanced (Early 2021) | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x026E | Razer Blade 17 Pro (Early 2021) | USB | Keys | — | No OpenRGB match |
+| 0x026F | Razer Blade 15 Base (Early 2021) | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x0270 | Razer Blade 14 (2021) | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x0271 | Razer BlackWidow V3 Mini HyperSpeed | Receiver | Keys + lighting | 3/c/1 | Studio · ANSI keys (experimental) |
+| 0x0276 | Razer Blade 15 Advanced (Mid 2021) | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x0279 | Razer Blade 17 Pro (Mid 2021) | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x0282 | Razer Huntsman Mini Analog | USB | Keys + lighting | 3/c/1 | Studio · ANSI keys (experimental) |
+| 0x0287 | Razer BlackWidow V4 | USB | Keys + lighting | 3/1/0, 3/c/1 | Studio · ANSI keys (experimental) |
+| 0x028A | Razer Blade 15 Advanced (Early 2022) | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x028B | Razer Blade 17 (2022) | USB | Keys | — | No OpenRGB match |
+| 0x028C | Razer Blade 14 (2022) | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x028D | Razer BlackWidow V4 Pro | USB | Keys + lighting | 3/1/0, 3/c/1 | Studio · ANSI keys (experimental) |
+| 0x028F | Razer Ornata V3 | USB | Keys + lighting | 2/1/2 | Studio · 10 zones (experimental) |
+| 0x0290 | Razer DeathStalker V2 Pro | Receiver | Keys + lighting | 2/1/2 | Studio · ANSI keys (experimental) |
+| 0x0292 | Razer DeathStalker V2 Pro | Cable | Keys + lighting | 3/c/1 | Studio · ANSI keys (experimental) |
+| 0x0293 | Razer BlackWidow V4 X | USB | Keys + lighting | 2/1/2 | Studio · ANSI keys (experimental) |
+| 0x0294 | Razer Ornata V3 X | USB | Keys + lighting | 2/1/2 | Studio · 1 zone (experimental) |
+| 0x0295 | Razer DeathStalker V2 | USB | Keys + lighting | 3/c/1 | Studio · ANSI keys (experimental) |
+| 0x0296 | Razer DeathStalker V2 Pro TKL | Receiver | Keys + lighting | 2/1/2 | Studio · ANSI keys (experimental) |
+| 0x0298 | Razer DeathStalker V2 Pro TKL | Cable | Keys + lighting | 3/c/1 | Studio · ANSI keys (experimental) |
+| 0x029D | Razer Blade 14 (2023) | USB | Keys | 2/1/2 | Windows key assignments only |
+| 0x029E | Razer Blade 15 (2023) | USB | Keys | — | No OpenRGB match |
+| 0x029F | Razer Blade 16 (2023) | USB | Keys | — | No OpenRGB match |
+| 0x02A0 | Razer Blade 18 (2023) | USB | Keys | — | No OpenRGB match |
+| 0x02A1 | Razer Ornata V3 | USB | Keys + lighting | 2/1/2 | Studio · 10 zones (experimental) |
+| 0x02A2 | Razer Ornata V3 X | USB | Keys + lighting | 2/1/2 | Studio · 1 zone (experimental) |
+| 0x02A3 | Razer Ornata V3 Tenkeyless | USB | Keys + lighting | 2/1/2 | Studio · 8 zones (experimental) |
+| 0x02A5 | Razer BlackWidow V4 75% | USB | Keys + lighting | 3/1/0 | Studio · LED grid (experimental) |
+| 0x02A6 | Razer Huntsman V3 Pro | USB | Keys + lighting | 3/c/1 | Studio · ANSI keys (experimental) |
+| 0x02A7 | Razer Huntsman V3 Pro TKL | USB | Keys + lighting | 3/c/1 | Studio · ANSI keys (experimental) |
+| 0x02B0 | Razer Huntsman V3 Pro Mini | USB | Keys + lighting | — | Studio · ANSI keys (experimental) |
+| 0x02B6 | Razer Blade 14 (2024) | USB | Keys | — | No OpenRGB match |
+| 0x02B8 | Razer Blade 18 (2024) | USB | Keys | — | No OpenRGB match |
+| 0x02B9 | Razer BlackWidow V4 Mini HyperSpeed | Cable | Keys + lighting | — | Studio · LED grid (experimental) |
+| 0x02BA | Razer BlackWidow V4 Mini HyperSpeed | Receiver | Keys + lighting | — | Studio · LED grid (experimental) |
+| 0x02C5 | Razer Blade 14 (2025) | USB | Keys | — | No OpenRGB match |
+| 0x02C6 | Razer Blade 16 (2025) | USB | Keys | — | No OpenRGB match |
+| 0x02C7 | Razer Blade 18 (2025) | USB | Keys | — | No OpenRGB match |
+| 0x02CD | Razer Joro | USB | Keys + lighting | — | Studio · LED grid (experimental) |
+| 0x02CF | Razer Huntsman V3 Pro 8KHz | USB | Keys + lighting | — | Studio · ANSI keys (experimental) |
+| 0x02D2 | Razer BlackWidow V4 Low-profile Tenkeyless HyperSpeed | Receiver | Keys + lighting | 2/1/2 | Studio · ANSI keys (experimental) |
+| 0x02D4 | Razer BlackWidow V4 Low-profile Tenkeyless HyperSpeed | Cable | Keys + lighting | 3/c/1 | Studio · ANSI keys (experimental) |
+| 0x02D5 | Razer BlackWidow V4 Tenkeyless HyperSpeed | Receiver | Keys + lighting | 2/1/2 | Studio · ANSI keys (experimental) |
+| 0x02D7 | Razer BlackWidow V4 Tenkeyless HyperSpeed | Cable | Keys + lighting | 3/c/1 | Studio · ANSI keys (experimental) |
+| 0x02E0 | Razer Blade 16 (2026) | USB | Keys | — | No OpenRGB match |
+| 0x02E1 | Razer Blade 18 (2026) | USB | Keys | — | No OpenRGB match |
+| 0x02E3 | Razer Reclusa X Mini 65% | USB | Keys + lighting | — | Studio · LED grid (experimental) |
+| 0x02EA | Razer Huntsman V3 HE Magnetic Tenkeyless 8KHz | USB | Keys + lighting | — | Studio · ANSI keys (experimental) |
 | 0x0501 | Razer Kraken 7.1 | USB | Preview only | 3/c/1 | Detection only in reference data |
 | 0x0504 | Razer Kraken 7.1 Chroma | USB | Preview only | 3/c/1 | Detection only in reference data |
 | 0x0506 | Razer Kraken 7.1 | USB | Preview only | 3/c/1 | Detection only in reference data |
@@ -292,7 +299,7 @@ The comparison uses [OpenRGB detection and controller data at 86938c5](https://g
 | 0x0520 | Razer Kraken Tournament Edition | USB | Preview only | — | No OpenRGB match |
 | 0x0527 | Razer Kraken Ultimate | USB | Preview only | 3/c/1 | Detection only in reference data |
 | 0x0560 | Razer Kraken Kitty Edition V2 | USB | Preview only | 3/c/1 | Detection only in reference data |
-| 0x0A24 | Razer BlackWidow V3 Tenkeyless | USB | Lighting | 2/1/2 | Keyboard lighting |
+| 0x0A24 | Razer BlackWidow V3 Tenkeyless | USB | Keys + lighting | 2/1/2 | Studio · ANSI keys (experimental) |
 | 0x0A14 | Razer Wolverine Ultimate | USB | Preview only | — | Controller layout |
 | 0x0A15 | Razer Wolverine Tournament Edition | USB | Preview only | — | Controller layout |
 | 0x0A29 | Razer Wolverine V2 | USB | Preview only | — | Controller layout |

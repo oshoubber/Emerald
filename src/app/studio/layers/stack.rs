@@ -99,6 +99,7 @@ impl Editor {
         r: Rect,
         device: &str,
         zone: &str,
+        basic_only: bool,
     ) -> Option<f32> {
         let p = &u.painter().clone();
         let k = r.width() / 400.;
@@ -157,6 +158,9 @@ impl Editor {
             y + 94. * k,
             Stroke::new(1_f32, WHITE.gamma_multiply(0.15)),
         );
+        if basic_only {
+            return Some(y + 95. * k);
+        }
         let section = if multiple {
             if active.is_some() {
                 "New layers"
@@ -217,7 +221,7 @@ impl Editor {
         if self.demo && std::env::args().any(|a| a == "--layer-new") {
             u.memory_mut(|m| m.open_popup(add.id.with("menu")));
         }
-        if let Some(e) = effect_menu(u, &add, None, None) {
+        if let Some(e) = effect_menu(u, &add, None, |_| true) {
             self.layer_edit(d, Edit::Add(e), false);
             self.stack.reveal = true;
             u.ctx().request_discard("Show the newly added layer");

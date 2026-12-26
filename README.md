@@ -4,11 +4,11 @@
 
 Adjust sensitivity, map buttons, layer lighting effects and switch your whole desk between profiles. Emerald runs as one portable executable and keeps your settings on your PC.
 
-[Download v0.4.5 for Windows x64](https://github.com/oshoubber/Emerald/releases/tag/v0.4.5) · [Check your device](docs/lighting-compatibility.md) · [Browse all 46 previews](docs/gallery/README.md)
+[Download v0.4.6 for Windows x64](https://github.com/oshoubber/Emerald/releases/tag/v0.4.6) · [Check your device](docs/lighting-compatibility.md) · [Browse all 46 previews](docs/gallery/README.md)
 
 ![Emerald showing a Basilisk V3 Pro in Customize with the wheel click highlighted on the 3D button map](docs/devices.png)
 
-**New in v0.4.5** · Set up Turbo in the key assignment editor, keep device profiles together across connections, and restore accessory lighting after sleep. On v0.4.0 or later, use **Settings → About Emerald → Check for updates** to get the [signed update](docs/updates.md).
+**New in v0.4.6** · Studio now covers 53 keyboard and keypad connections. Customize works across the keyboard catalog, and you can pause Razer services while App Engine is running. On v0.4.0 or later, use **Settings → About Emerald → Check for updates** to get the [signed update](docs/updates.md).
 
 **[Wolverine setup](docs/wolverine.md)** · On the V4 Tournament Edition, hold **Function + Menu** and press **A** for PC mode. Use **Customize** to assign paddles or **Performance** to tune sticks and triggers. Controller support is experimental.
 
@@ -29,10 +29,11 @@ Adjust sensitivity, map buttons, layer lighting effects and switch your whole de
 
 | Coverage across 302 catalog product IDs | What Emerald implements |
 | --- | --- |
-| **73 with lighting** | Effects and brightness on compatible connections. Some devices also have dedicated controls. |
+| **79 with lighting** | Effects and brightness on compatible connections. Some devices also have dedicated controls. |
 | **7 with experimental mouse controls** | DPI, polling rate and sleep settings on selected Viper and DeathAdder connections. |
 | **11 experimental controller connections** | Selected Wolverine V3 and V4 models in PC mode. Available controls depend on the firmware and connection. |
-| **211 with previews or mode guidance** | A device preview and connection information. These IDs have no editable hardware settings yet. |
+| **72 with keyboard controls only** | Windows assignments, Turbo, Snap Tap and Gaming Mode. Another 53 keyboard and keypad IDs have lighting too. |
+| **133 with previews or mode guidance** | A device preview and connection information. These IDs have no editable hardware settings yet. |
 
 The Seiren V3 Chroma has a dedicated microphone and lighting implementation outside this catalog. These counts describe the code, and physical testing covers the seven models below.
 
@@ -48,7 +49,9 @@ The Seiren V3 Chroma has a dedicated microphone and lighting implementation outs
 | Base Station Chroma | Base lighting |
 | Seiren V3 Chroma | Gain, mute, filters, dial, tap controls and lighting |
 
-For example, a **BlackWidow V4 Pro** can use basic lighting if Emerald finds its control interface. Its macro keys appear in the preview, but the Elite’s key editor is specific to the Elite. A **Kraken 7.1 Chroma** currently has a preview only.
+**Studio** includes every keyboard and keypad that Emerald can control for lighting. The editor shows individual keys, numbered LED zones or a whole-board effect according to the model and connection. New layouts, including the BlackWidow V4 Pro, are experimental. See the [compatibility table](docs/lighting-compatibility.md) for each USB ID.
+
+Windows key assignments affect all keyboards while active. Extra hardware buttons need to send a standard Windows key to be assignable.
 
 ## ✨ Design
 
@@ -75,7 +78,7 @@ The tray and preview figures come from separate short runs. Actual usage depends
 
 ## 🚀 Getting started
 
-1. Exit Synapse from the tray to avoid conflicts, then run `Emerald.exe` from a writable folder. Profiles and scenes are stored separately.
+1. Run `Emerald.exe` from a writable folder. To avoid conflicts, use **Settings → Pause Razer services** or exit Synapse from the tray. Profiles and scenes are stored separately.
 2. Choose a device and try a quick effect under **Lighting**. Use **Apply to all** to share it with compatible devices. Keep Emerald open or in the tray for software effects.
 3. To launch automatically, enable **Start with Windows** in Settings. The optional **Pause Razer services** setting affects all Windows users and persists across restarts. [How to restore services](REFERENCE.md#running-emerald)
 4. **Settings → About Emerald** checks GitHub daily. You can turn this off or check manually. When an update is available, click the header arrow to verify, install and restart. Builds through v0.3.1 need [one manual upgrade](docs/updates.md).

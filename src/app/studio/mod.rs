@@ -20,36 +20,59 @@ const SLOTS: [(u16, Kind, &str); 7] = [
     (0xf08, Kind::Dock, "Base Station"),
     (0x56f, Kind::Audio, "Seiren V3"),
 ];
+fn slot_label(d: &Device) -> &str {
+    if d.kind == Kind::Keyboard {
+        return name(d);
+    }
+    match d.pid {
+        0x007e => "Mouse Dock",
+        0x00f1 => "Mouse Dock V2 Pro",
+        _ => SLOTS[slot(d)].2,
+    }
+}
 fn slot(d: &Device) -> usize {
+    if d.kind == Kind::Keyboard {
+        return 0;
+    }
+    if matches!(d.pid, 0x007e | 0x00f1) {
+        return 2;
+    }
     SLOTS
         .iter()
         .position(|&(pid, _, _)| pid == d.pid || (pid == 0xab && d.basilisk()))
         .unwrap()
 }
+fn basic_board(d: &Device) -> bool {
+    d.kind == Kind::Keyboard && !crate::hardware::keyboard_matrix(d.pid) && !d.effects.is_empty()
+}
+fn whole_device(d: &Device) -> bool {
+    basic_board(d) || crate::hardware::wave::single_zone(d)
+}
 pub(super) fn supported(d: &Device) -> bool {
-    !d.waiting && (d.led_count() > 0 || (d.pid == BASIC && !d.effects.is_empty()))
+    !d.waiting && (d.led_count() > 0 || (whole_device(d) && !d.effects.is_empty()))
 }
 
 fn indices(d: &Device) -> impl Iterator<Item = usize> + '_ {
-    let board = d.blackwidow();
-    let n = if board {
-        art::tiles().len()
-    } else {
-        d.led_count().max(1)
-    };
-    (0..n).map(move |i| if board { art::tiles()[i].index } else { i })
+    (0..d.led_count().max(1)).filter(move |&led| crate::hardware::has_matrix_slot(d.pid, led))
 }
 
 fn zone_name(d: &Device, leds: &[usize]) -> String {
     if leds.is_empty() {
         return "Select zones".into();
     }
+    if basic_board(d) {
+        return "Whole keyboard".into();
+    }
+    if d.pid == 0x007e {
+        return "Whole dock".into();
+    }
     if d.pid == BASIC {
         return "Whole mat".into();
     }
     if leds.len() == indices(d).count() {
         return match slot(d) {
-            0 => "All keys",
+            0 if d.matrix_keyboard() => "All keys",
+            0 if d.led_count() == 1 => "Whole keyboard",
             2 | 3 | 5 => "Light ring",
             _ => "All zones",
         }
@@ -62,11 +85,33 @@ fn zone_name(d: &Device, leds: &[usize]) -> String {
         return format!(
             "{} {}",
             leds.len(),
-            if d.blackwidow() { "keys" } else { "zones" }
+            if d.matrix_keyboard() { "keys" } else { "zones" }
         );
     }
     let i = leds[0];
-    if d.blackwidow()
+    if let Some(board) = crate::hardware::keymap::board(d.pid) {
+        if board.macro_column() && i.is_multiple_of(22) {
+            if d.pid == 0x028d && i == 0 {
+                return "Dial".into();
+            }
+            return format!("M{}", 6 - i / 22);
+        }
+        if board.keypad() {
+            return match i {
+                19 => "Scroll wheel".into(),
+                20 => "Key 20".into(),
+                _ => format!("Key {:02}", i + 1),
+            };
+        }
+        if !board.named_keys() {
+            return if board.rows == 1 {
+                format!("Zone {}", i + 1)
+            } else {
+                format!("Row {} · LED {}", i / board.cols + 1, i % board.cols + 1)
+            };
+        }
+    }
+    if d.matrix_keyboard()
         && let Some(t) = art::tiles().iter().find(|t| t.index == i)
     {
         return art::key_name(i, t.label);
@@ -136,19 +181,19 @@ fn seed(d: &Device, draft: Option<&Draft>, example: bool) -> Scene {
     let mut b = Brush::default();
     if example {
         b.gradient = Some(SEA);
-        b.effect = if d.pid == BASIC {
+        b.effect = if whole_device(d) {
             Effect::Static
-        } else if d.pid == 0xa4 {
+        } else if matches!(d.pid, 0xa4 | 0xf1) {
             Effect::Tidal
         } else {
             Effect::Wave
         };
         b.width = 72;
-        if d.pid == 0xa4 {
+        if matches!(d.pid, 0xa4 | 0xf1) {
             b.angle = 45
         }
         let mut leds = vec![b; n];
-        if d.blackwidow() {
+        if d.matrix_keyboard() {
             leds[68] = Brush {
                 effect: Effect::AudioMeter,
                 speed: 65,
@@ -443,7 +488,20 @@ fn command(d: &Device, scene: &Arc<Scene>) -> Option<Change> {
     if !supported(d) {
         return None;
     }
-    let op = if d.pid == BASIC && scene.leds.len() == 1 && scene.layers.is_empty() {
+    let op = if basic_board(d) {
+        if scene.leds.len() != 1 || !scene.layers.is_empty() {
+            return None;
+        }
+        let b = scene.leds[0];
+        if b.effect == Effect::Wave {
+            Change::RainbowWave(b.speed)
+        } else {
+            Change::Light(b.effect, b.color)
+        }
+    } else if crate::hardware::wave::single_zone(d)
+        && scene.leds.len() == 1
+        && scene.layers.is_empty()
+    {
         let b = scene.leds[0];
         if b.speed != 50 && crate::hardware::wave::adjustable(d, b.effect) {
             Change::PacedEffect(b.effect, b.color, b.speed)
@@ -459,28 +517,50 @@ fn command(d: &Device, scene: &Arc<Scene>) -> Option<Change> {
 pub(super) fn demo_devices() -> Vec<Device> {
     SLOTS
         .iter()
-        .map(|&(pid, kind, label)| Device {
-            key: format!("preview-{pid}"),
-            name: label.into(),
-            kind,
-            pid,
-            effects: if pid == BASIC {
-                vec![
-                    Effect::Spectrum,
-                    Effect::Static,
-                    Effect::Breathing,
-                    Effect::Off,
-                ]
-            } else {
-                vec![
-                    Effect::Wave,
-                    Effect::Spectrum,
-                    Effect::Static,
-                    Effect::Breathing,
-                    Effect::Off,
-                ]
-            },
-            ..Default::default()
+        .map(|&(pid, kind, label)| {
+            #[cfg(feature = "visual-fixtures")]
+            if pid == 0x228
+                && let Some(keyboard) = std::env::args()
+                    .find_map(|a| {
+                        u16::from_str_radix(a.strip_prefix("--studio-keyboard=")?, 16).ok()
+                    })
+                    .and_then(crate::hardware::preview_device)
+                    .filter(|d| d.kind == Kind::Keyboard && supported(d))
+            {
+                return keyboard;
+            }
+            #[cfg(feature = "visual-fixtures")]
+            if pid == 0xa4
+                && let Some(dock) = std::env::args()
+                    .find_map(|a| u16::from_str_radix(a.strip_prefix("--studio-dock=")?, 16).ok())
+                    .filter(|p| matches!(p, 0x007e | 0x00f1))
+                    .and_then(crate::hardware::preview_device)
+            {
+                return dock;
+            }
+            Device {
+                key: format!("preview-{pid}"),
+                name: label.into(),
+                kind,
+                pid,
+                effects: if pid == BASIC {
+                    vec![
+                        Effect::Spectrum,
+                        Effect::Static,
+                        Effect::Breathing,
+                        Effect::Off,
+                    ]
+                } else {
+                    vec![
+                        Effect::Wave,
+                        Effect::Spectrum,
+                        Effect::Static,
+                        Effect::Breathing,
+                        Effect::Off,
+                    ]
+                },
+                ..Default::default()
+            }
         })
         .collect()
 }
@@ -561,7 +641,7 @@ impl App {
                 .unwrap_or(&devices[0]);
             self.studio.focus = Some(d.key.clone());
             self.studio
-                .select(d, vec![if d.blackwidow() { 68 } else { 0 }]);
+                .select(d, vec![if d.matrix_keyboard() { 68 } else { 0 }]);
         } else {
             self.studio.select(&devices[1], vec![0]);
             #[cfg(feature = "visual-fixtures")]
@@ -759,6 +839,39 @@ fn center_text(p: &Painter, q: Pos2, text: &str, size: f32, col: C) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wired_blackwidow_v3_appears_in_studio_without_elite_media_zones() {
+        let mut d = crate::hardware::preview_device(0x024e).unwrap();
+        assert!(supported(&d));
+        assert_eq!(slot(&d), 0);
+        assert_eq!(slot_label(&d), "BlackWidow V3");
+        let leds: Vec<_> = indices(&d).collect();
+        assert!(leds.contains(&68) && leds.contains(&55));
+        assert!(!leds.iter().any(|led| (18..=21).contains(led)));
+        assert_eq!(leds.len() + 4, indices(&demo_devices()[0]).count());
+        let scene = Arc::new(seed(&d, None, true));
+        assert!(matches!(command(&d, &scene), Some(Change::Studio(_))));
+        d.effects.clear();
+        assert!(!supported(&d));
+        assert!(command(&d, &scene).is_none());
+    }
+
+    #[test]
+    fn every_mouse_dock_has_the_correct_studio_targets() {
+        for (pid, count) in [(0x7e, 1), (0xa4, 8), (0xf1, 8)] {
+            let mut d = crate::hardware::preview_device(pid).unwrap();
+            if pid == 0xa4 {
+                d = demo_devices()[2].clone();
+            }
+            assert!(supported(&d));
+            assert_eq!(slot(&d), 2);
+            assert_eq!(indices(&d).count(), count);
+            let scene = Arc::new(seed(&d, None, true));
+            assert!(scene.valid(&d));
+            assert!(command(&d, &scene).is_some());
+        }
+    }
 
     #[test]
     fn studio_imports_saved_per_key_colors_without_a_separate_keyboard_tab() {

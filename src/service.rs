@@ -644,13 +644,15 @@ pub fn valid(d: &Device, op: &Change) -> bool {
             d.basilisk()
         }
         Change::MouseButton(e) => d.basilisk() && e.valid(),
-        Change::Keyboard(cfg) => d.blackwidow() && cfg.validate().is_ok(),
+        Change::Keyboard(cfg) => d.software_keyboard() && cfg.validate().is_ok(),
         Change::Studio(scene) => scene.valid(d),
         Change::PacedEffect(e, _, speed) => {
             hardware::wave::adjustable(d, *e) && (WAVE_MIN..=100).contains(speed)
         }
         Change::TimedWave(speed) => {
-            hardware::wave::supported(d) && (WAVE_MIN..=100).contains(speed)
+            hardware::wave::supported(d)
+                && d.effects.contains(&Effect::Wave)
+                && (WAVE_MIN..=100).contains(speed)
         }
         Change::Audio(setting) => d.seiren() && setting.valid(),
         Change::Mic(_) => d.seiren(),

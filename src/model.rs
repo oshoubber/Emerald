@@ -191,6 +191,15 @@ impl Device {
     pub fn basilisk(&self) -> bool {
         self.kind == Kind::Mouse && matches!(self.pid, 0x00aa | 0x00ab)
     }
+    pub fn software_keyboard(&self) -> bool {
+        !self.waiting && self.kind == Kind::Keyboard && crate::keyboard::supports_pid(self.pid)
+    }
+
+    // The Elite's lighting matrix is model-specific, unlike Windows key assignments.
+    pub fn matrix_keyboard(&self) -> bool {
+        self.kind == Kind::Keyboard
+            && crate::hardware::keymap::board(self.pid).is_some_and(|b| b.named_keys())
+    }
     pub fn blackwidow(&self) -> bool {
         self.kind == Kind::Keyboard && self.pid == 0x0228
     }
@@ -280,7 +289,9 @@ impl Change {
         match self {
             Self::TimedWave(_) | Self::PacedEffect(..) | Self::Studio(_) => true,
             Self::Light(Effect::Reactive, _) if d.blackwidow() => false,
-            Self::Light(Effect::Spectrum, _) => crate::hardware::wave::single_zone(d),
+            Self::Light(Effect::Spectrum, _) => {
+                d.kind == Kind::Mat && crate::hardware::wave::single_zone(d)
+            }
             Self::Light(e, _) => Effect::EXTRA.contains(e),
             _ => false,
         }

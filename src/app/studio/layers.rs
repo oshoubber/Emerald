@@ -60,7 +60,7 @@ impl Editor {
         mask_matches(layer, self.selection.get(key)?).then_some(i)
     }
 
-    fn add_layer(&mut self, effect: Effect) {
+    pub(super) fn add_layer(&mut self, effect: Effect) {
         self.checkpoint();
         self.stack = Default::default();
         self.active_layer.clear();
@@ -162,7 +162,7 @@ impl Editor {
         let selected = self.selection.get(&d.key).filter(|leds| !leds.is_empty());
         let mut add = selected.map(|leds| {
             let mut zone = zone_name(d, leds);
-            if (!d.blackwidow() || leds.len() > 1) && !zone.starts_with("LED ") {
+            if (!d.matrix_keyboard() || leds.len() > 1) && !zone.starts_with("LED ") {
                 zone.make_ascii_lowercase();
             }
             let label = format!("+ Add layer to {zone}");
@@ -379,7 +379,7 @@ impl Editor {
             if self.demo && std::env::args().any(|a| a == "--layer-new") {
                 u.memory_mut(|m| m.open_popup(add.id.with("menu")));
             }
-            if let Some(effect) = effect_menu(u, add, None, None) {
+            if let Some(effect) = effect_menu(u, add, None, |_| true) {
                 change = Some(Edit::Add(effect));
             }
             if from_list {
@@ -415,7 +415,7 @@ pub(super) fn effect_menu(
     u: &Ui,
     button: &Response,
     current: Option<Effect>,
-    basic: Option<&Device>,
+    allowed: impl Fn(Effect) -> bool,
 ) -> Option<Effect> {
     let mut picked = None;
     menu(u, button, |u| {
@@ -441,7 +441,7 @@ pub(super) fn effect_menu(
                 .chain(Effect::EXTRA)
                 .chain([Effect::Off])
                 {
-                    if basic.is_some_and(|d| !d.effects.contains(&e)) {
+                    if !allowed(e) {
                         continue;
                     }
                     let (_, row) = u.allocate_space(vec2(u.available_width(), 30.));

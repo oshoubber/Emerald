@@ -598,7 +598,7 @@ impl App {
             if let Change::Light(e, _) = op {
                 let hint = match e {
                     Effect::AudioMeter => "Playback",
-                    Effect::Reactive | Effect::Ripple if d.blackwidow() => "Key presses",
+                    Effect::Reactive | Effect::Ripple if d.kind == Kind::Keyboard => "Key presses",
                     Effect::Reactive | Effect::Ripple => "Mouse clicks",
                     Effect::Ambient => "Screen",
                     _ => "",
@@ -611,7 +611,7 @@ impl App {
                         Effect::Ambient => {
                             "Samples colors from your primary display while active. Nothing is saved."
                         }
-                        Effect::Ripple if d.blackwidow() => {
+                        Effect::Ripple if d.kind == Kind::Keyboard => {
                             "Watches Windows key presses while active. Rings start at each pressed key."
                         }
                         Effect::Ripple => "Mouse clicks send rings across the lights.",
@@ -775,6 +775,9 @@ impl App {
             ctx.data_mut(|m| m.insert_temp(id, current));
             current
         });
+        #[cfg(feature = "visual-fixtures")]
+        let appengine_fixture =
+            self.isolated_capture && std::env::args().any(|a| a == "--appengine");
         ctx.request_repaint_after(Duration::from_secs_f64(
             (2. - (now - checked)).clamp(0.05, 2.),
         ));
@@ -782,6 +785,20 @@ impl App {
         let control = &mut self.razer_services;
         control.refresh(ctx);
         let services = control.summary;
+        #[cfg(feature = "visual-fixtures")]
+        let (status, services) = if appengine_fixture {
+            (
+                Status::AppEngine,
+                Some(crate::windows::razer_services::Summary {
+                    installed: 7,
+                    running: 7,
+                    sign_in: true,
+                    ..Default::default()
+                }),
+            )
+        } else {
+            (status, services)
+        };
         let managed = services.is_some_and(|s| s.managed);
         let blocked = !matches!(status, Status::Clear | Status::BackgroundComponents);
         let (summary, tint) = if blocked {
@@ -818,7 +835,7 @@ impl App {
         right(p, r.right(), y + 201., &summary, 14., tint);
         let available =
             services.is_some_and(|s| s.managed || s.sign_in || (s.installed > 0 && !s.paused));
-        let show_switch = available && (!blocked || managed);
+        let show_switch = available || status.conflict();
         if show_switch {
             let name = "Pause Razer services";
             title(p, x, y + 237., name, 16., WHITE);
@@ -832,12 +849,16 @@ impl App {
             }
         }
         let (hint, ink) = match (control.changing, control.error, services) {
-            (Some(true), _, _) => ("Waiting for Windows to pause Razer services…", ICE),
+            (Some(true), _, _) => ("Closing Razer apps and pausing services…", ICE),
             (Some(false), _, _) => ("Restoring the previous startup settings…", ICE),
             (_, Some(msg), _) => (msg, ORANGE),
             (_, _, Some(s)) if managed && !s.paused => (
                 "Switch off, then on again to include Game Manager and your Razer sign-in entry.",
                 ORANGE,
+            ),
+            _ if status.conflict() && !managed => (
+                "Closes Synapse and Chroma, prevents them from starting at sign-in and pauses Razer services for all users.",
+                ERROR_RED,
             ),
             _ if blocked => (status.hint(), ERROR_RED),
             _ if managed => (

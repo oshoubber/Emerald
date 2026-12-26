@@ -225,7 +225,7 @@ fn controls(
         Ambient => list.push(Control::Source("Source", "Primary display")),
         Reactive | Ripple => list.push(Control::Source(
             "Trigger",
-            if d.blackwidow() {
+            if d.kind == Kind::Keyboard {
                 "Key press"
             } else {
                 "Mouse click"
@@ -272,12 +272,17 @@ impl Editor {
         };
         let before = b;
         let mut change = false;
-        let basic = devs.iter().find(|d| {
-            d.pid == BASIC
-                && self.active_index(&d.key).is_none()
-                && self.selection.contains_key(&d.key)
-        });
-        let whole = basic.is_some();
+        let basic: Vec<_> = devs
+            .iter()
+            .filter(|d| {
+                whole_device(d)
+                    && self.active_index(&d.key).is_none()
+                    && self.selection.contains_key(&d.key)
+            })
+            .collect();
+        let allowed = |e: Effect| basic.iter().all(|d| d.effects.contains(&e));
+        let whole = !basic.is_empty();
+        let basic_only = basic.iter().any(|d| basic_board(d));
         let count = self.selection.values().map(Vec::len).sum::<usize>();
         let multiple = self.selection.len() > 1;
         let title_text = if multiple {
@@ -290,7 +295,7 @@ impl Editor {
         } else {
             zone_name(d, &self.selection[&d.key])
         };
-        let units = if !multiple && d.blackwidow() {
+        let units = if !multiple && d.matrix_keyboard() {
             "key"
         } else {
             "zone"
@@ -312,7 +317,7 @@ impl Editor {
             );
             p.rect_filled(a, 10., ACC.gamma_multiply(0.15));
             border(p, a, 10., ACC);
-            if d.blackwidow() && zone.chars().count() <= 3 {
+            if d.matrix_keyboard() && zone.chars().count() <= 3 {
                 center_text(p, a.center(), &zone, 20. * s, ACC)
             } else {
                 device_glyph(p, a.center(), device_icon(d), 24. * s, ACC)
@@ -348,7 +353,7 @@ impl Editor {
             area.min.x += 22. * s;
         } else {
             let x = area.left();
-            let Some(top) = self.desk_stack(u, d, r, &title_text, &zone) else {
+            let Some(top) = self.desk_stack(u, d, r, &title_text, &zone, basic_only) else {
                 return;
             };
             area.min.y = top;
@@ -370,9 +375,7 @@ impl Editor {
             ) {
                 self.clipboard = Some(b)
             }
-            let paste = self
-                .clipboard
-                .filter(|b| basic.is_none_or(|d| d.effects.contains(&b.effect)));
+            let paste = self.clipboard.filter(|b| allowed(b.effect));
             if action(
                 u,
                 at(
@@ -397,6 +400,12 @@ impl Editor {
             return;
         }
         let mut controls = controls(b, d, count, mixed, whole, focus);
+        if basic_only {
+            controls.retain(|ctrl| !matches!(ctrl, Control::Speed));
+            if b.effect == Effect::Wave && !mixed {
+                controls.push(Control::Speed);
+            }
+        }
         if !focus {
             controls.retain(|item| {
                 !matches!(item, Control::Source("Trigger", _))
@@ -503,7 +512,7 @@ impl Editor {
                                 x + p.layout_no_wrap(display, bold(font), WHITE).size().x + 7. * k;
                             let suffix = if multiple {
                                 "on input"
-                            } else if d.blackwidow() {
+                            } else if d.kind == Kind::Keyboard {
                                 "on key press"
                             } else {
                                 "on click"
@@ -520,7 +529,7 @@ impl Editor {
                         res
                     };
                     if let Some(e) =
-                        layers::effect_menu(u, &res, (!mixed).then_some(b.effect), basic)
+                        layers::effect_menu(u, &res, (!mixed).then_some(b.effect), allowed)
                     {
                         if b.effect != e && b.speed == b.effect.default_speed() {
                             b.speed = e.default_speed();

@@ -53,7 +53,7 @@ impl Animator {
         pid: u16,
         scene: Option<Arc<Scene>>,
     ) -> Result<Self, String> {
-        let inputs = studio::Inputs::new(effect, scene.as_deref());
+        let inputs = studio::Inputs::new(pid, effect, scene.as_deref());
         Ok(Self {
             frame: Frame {
                 scene,
@@ -70,7 +70,7 @@ impl Animator {
             press_life: inputs.press_life,
             keys: inputs
                 .press_life
-                .filter(|_| pid == super::KEYBOARD)
+                .filter(|_| super::keyboard_matrix(pid))
                 .map(rings::Keys::start)
                 .transpose()?,
             display: inputs.display.then(ambient::Display::new).transpose()?,
@@ -239,13 +239,13 @@ impl Frame {
             }
             Effect::Ambient => {
                 let [dx, dy] = rings::point(self.pid, led, u);
-                let horizontal = if self.pid == super::KEYBOARD {
+                let horizontal = if super::keyboard_matrix(self.pid) {
                     (dx + 11.43) / 22.86
                 } else {
                     u
                 };
                 let half_height = match self.pid {
-                    super::KEYBOARD => 2.5,
+                    _ if super::keyboard_matrix(self.pid) => 2.5,
                     super::SEIREN => 2.,
                     super::DOCK | super::BASE_STATION => 4.,
                     _ => 6.,

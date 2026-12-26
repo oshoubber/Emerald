@@ -1,5 +1,9 @@
 //! Session-only Windows software keyboard rules. A low-level hook has no device
-//! ID: the Elite's presence gates these rules, which affect the entire desktop.
+//! ID: a supported keyboard's presence gates these rules, which affect the entire desktop.
+pub fn supports_pid(pid: u16) -> bool {
+    crate::hardware::keyboard_product(pid)
+}
+
 mod engine;
 mod runtime;
 mod turbo;

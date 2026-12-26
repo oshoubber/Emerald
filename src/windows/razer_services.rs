@@ -561,6 +561,9 @@ impl Control {
         let ctx = ctx.clone();
         self.pending = Some(std::thread::spawn(move || {
             let error = request.and_then(|pause| {
+                if pause && let Err(reason) = super::synapse::close_for_pause() {
+                    return Some(reason);
+                }
                 set_pause(pause).err().map(|e| {
                     if e.raw_os_error() == Some(ERROR_CANCELLED as i32) {
                         "Canceled. No settings changed."

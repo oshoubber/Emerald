@@ -1,3 +1,5 @@
+mod exit;
+pub(crate) use exit::close_for_pause;
 use std::mem::size_of;
 
 /// Only launch the machine-installed Razer app on an explicit user request.
@@ -101,7 +103,7 @@ impl Status {
 
 #[derive(Default)]
 struct RazerProcesses {
-    synapse3: bool,
+    synapse3: Vec<u32>,
     synapse3_service: bool,
     app_engines: Vec<u32>,
     background: bool,
@@ -110,7 +112,7 @@ struct RazerProcesses {
 impl RazerProcesses {
     fn record(&mut self, pid: u32, name: &[u16]) {
         if ascii_name(name, "Razer Synapse 3.exe") {
-            self.synapse3 = true;
+            self.synapse3.push(pid);
         } else if ascii_name(name, "Razer Synapse Service.exe")
             || ascii_name(name, "Razer Synapse Service Process.exe")
         {
@@ -126,7 +128,7 @@ impl RazerProcesses {
     }
 
     fn status(&self, synapse4: bool) -> Status {
-        match (self.synapse3, synapse4) {
+        match (!self.synapse3.is_empty(), synapse4) {
             (true, true) => Status::Synapse3And4,
             (true, false) => Status::Synapse3,
             (false, true) => Status::Synapse4,

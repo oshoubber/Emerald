@@ -195,13 +195,13 @@ impl App {
                     if let Some(d) = self
                         .devices
                         .iter()
-                        .find(|d| d.blackwidow() && service::valid(d, &change))
+                        .find(|d| d.software_keyboard() && service::valid(d, &change))
                     {
                         self.send(Job::Write(vec![(d.clone(), vec![change])]));
                     } else {
                         self.alert = Some((
                             "Lighting unavailable".into(),
-                            "The BlackWidow cannot use this effect right now.".into(),
+                            "No connected keyboard can use this effect right now.".into(),
                         ));
                     }
                 }
@@ -400,7 +400,7 @@ impl App {
         } else if self.prefs.macros.is_empty() {
             "Add a macro to enable shortcuts."
         } else if !has_shortcuts {
-            "Edit a macro to assign a shortcut or device button. BlackWidow key assignments also work independently."
+            "Edit a macro to assign a shortcut or device button. Keyboard assignments also work independently."
         } else {
             "Turn on saved triggers for this session. Learned buttons keep their normal action."
         };

@@ -138,7 +138,29 @@ impl<'a> Drawing<'a> {
             (96., 88.),
             (61., 88.),
         ];
-        let (w, h) = sizes[k];
+        let board = crate::hardware::keymap::board(d.pid);
+        let (w, h) = if let Some(b) = board {
+            if b.named_keys() {
+                let w = if b.rows == 5 {
+                    if b.cols == 16 { 425. } else { 400. }
+                } else if b.cell(40).is_none() {
+                    485.
+                } else if b.macro_column() {
+                    619.
+                } else {
+                    592.
+                };
+                (w, if b.rows == 5 { 158. } else { 185. })
+            } else {
+                let (rows, cols) = b.display_size();
+                (
+                    (cols as f32 * 32. + 22.).max(180.),
+                    (rows as f32 * 30. + 22.).max(84.),
+                )
+            }
+        } else {
+            sizes[k]
+        };
         let s = (r.width() / w).min(r.height() / h);
         let pt = |x: f32, y: f32| r.center() + vec2(x, y) * s;
         let card = |x, y, w, h| Rect::from_center_size(pt(x, y), vec2(w, h) * s);
@@ -162,12 +184,138 @@ impl<'a> Drawing<'a> {
                     // Outline the whole board without tinting the preview of each key.
                     border(p, body, 11. * s, ACC);
                 }
+                if let Some(b) = board
+                    && !b.named_keys()
+                {
+                    let (rows, cols) = b.display_size();
+                    let inner = body.shrink(10. * s);
+                    let step = inner.size() / vec2(cols as f32, rows as f32);
+                    for i in indices(d) {
+                        let (row, col) = b.display_cell(i);
+                        let rect = Rect::from_min_size(
+                            inner.min + step * vec2(col as f32, row as f32),
+                            step,
+                        )
+                        .shrink(1.6 * s);
+                        let over = self.target(id, Some(i), rect);
+                        let ink = rgb(pixels[i]);
+                        p.rect_filled(
+                            rect,
+                            4. * s,
+                            mix(BASE, ink, if pick(i) { 0.56 } else { 0.22 }),
+                        );
+                        border(
+                            p,
+                            rect,
+                            4. * s,
+                            if over {
+                                WHITE
+                            } else if pick(i) {
+                                ACC
+                            } else {
+                                mix(EDGE, ink, 0.8)
+                            },
+                        );
+                        let label = if b.keypad() {
+                            match i {
+                                19 => {
+                                    let wheel =
+                                        Rect::from_center_size(rect.center(), vec2(7., 14.) * s);
+                                    border(p, wheel, 3.5 * s, ICE);
+                                    p.hline(wheel.x_range(), wheel.center().y, Stroke::new(s, ICE));
+                                    continue;
+                                }
+                                20 => "20".into(),
+                                _ => format!("{:02}", i + 1),
+                            }
+                        } else if b.rows == 1 {
+                            if b.cols == 1 {
+                                "All".into()
+                            } else {
+                                (i + 1).to_string()
+                            }
+                        } else {
+                            format!("{}{}", (b'A' + row as u8) as char, col + 1)
+                        };
+                        center_text(p, rect.center(), &label, 10. * s, mix(ink, WHITE, 0.78));
+                    }
+                    return;
+                }
+                let macro_keys = board.is_some_and(|b| b.macro_column());
+                let mini = board.is_some_and(|b| b.rows == 5);
+                if macro_keys {
+                    for row in 0..=5 {
+                        let i = row * 22;
+                        let rect = Rect::from_min_size(
+                            body.min + vec2(10., 14. + (row as f32 + 0.12) * 25.2) * s,
+                            vec2(23., 22.3) * s,
+                        );
+                        let over = self.target(id, Some(i), rect);
+                        let ink = rgb(pixels[i]);
+                        p.rect_filled(rect, 3.3 * s, mix(BASE, ink, 0.24));
+                        border(
+                            p,
+                            rect,
+                            3.3 * s,
+                            if over {
+                                WHITE
+                            } else if pick(i) {
+                                ACC
+                            } else {
+                                mix(EDGE, ink, 0.6)
+                            },
+                        );
+                        center_text(
+                            p,
+                            rect.center(),
+                            &zone_name(d, &[i]),
+                            8. * s,
+                            mix(ink, WHITE, 0.7),
+                        );
+                    }
+                }
                 for tile in art::tiles() {
                     let i = tile.index;
-                    let q = body.min + (tile.housing.min - pos2(13., 15.)) * s;
-                    let tile_rect = Rect::from_min_size(q, tile.housing.size() * s);
-                    let over = self.target(id, Some(i), tile_rect);
-                    let ink = rgb(pixels[i]);
+                    if !crate::hardware::has_matrix_slot(d.pid, i)
+                        || (board.is_none() && matches!(i, 18..=21 | 121))
+                    {
+                        continue;
+                    }
+                    let mut key = tile.housing;
+                    if mini && i == 1 {
+                        key = Rect::from_min_size(pos2(24., 29. + 1.12 * 25.2), vec2(22.7, 22.3));
+                    }
+                    // A single right-hand navigation column and an inset arrow cluster on 65%.
+                    if mini && board.is_some_and(|b| b.cols == 16) {
+                        let unit = |x: f32, y: f32, w: f32| {
+                            Rect::from_min_size(
+                                pos2(24. + 25.2 * x, 29. + 25.2 * (y + 1.12)),
+                                vec2(w * 25.2 - 2.5, 22.3),
+                            )
+                        };
+                        key = match i {
+                            59 => unit(15., 0., 1.),
+                            39 => unit(15., 1., 1.),
+                            61 => unit(15., 2., 1.),
+                            37 => unit(15., 3., 1.),
+                            102 => unit(12.25, 3., 1.75),
+                            104 => unit(14., 3., 1.),
+                            120 => unit(10., 4., 1.),
+                            122 => unit(11., 4., 1.),
+                            124 => unit(12., 4., 1.),
+                            125..=127 => unit(13. + (i - 125) as f32, 4., 1.),
+                            _ => key,
+                        };
+                    }
+                    let origin = pos2(
+                        if macro_keys { -14. } else { 13. },
+                        if mini { 42. } else { 15. },
+                    );
+                    let q = body.min + (key.min - origin) * s;
+                    let tile_rect = Rect::from_min_size(q, key.size() * s);
+                    let whole = board.is_none();
+                    let over = !whole && self.target(id, Some(i), tile_rect);
+                    let ink = rgb(pixels[if whole { 0 } else { i }]);
                     let sel = pick(i);
                     let single = sel && active.is_some_and(|a| a.len() <= 8);
                     let radius = if (18..=21).contains(&i) {
@@ -450,6 +598,42 @@ impl App {
             (0, rect(37., 245., 590., 199.), 192.),
             (1, rect(732., 256., 121., 177.), 192.),
         ] {
+            // A keyboard and keypad can share the desk without hiding each other.
+            if k == 0 {
+                let boards = devs.iter().enumerate().filter(|(_, d)| slot(d) == 0);
+                let count = boards.clone().count();
+                if count > 1 {
+                    let step = bounds.width() / count as f32;
+                    for (i, (id, d)) in boards.enumerate() {
+                        let x = bounds.left() + (i as f32 + 0.5) * step;
+                        let area = Rect::from_center_size(
+                            pos2(x, bounds.center().y),
+                            vec2(step - 8. * f, bounds.height()),
+                        );
+                        canvas.device(ed, d, id, area, t);
+                        let tag = pos2(x, origin.y + y * f);
+                        let over = canvas.target(
+                            id,
+                            None,
+                            Rect::from_center_size(tag, vec2(step - 4. * f, 28. * f)),
+                        );
+                        let size = (16. * f).max(11.);
+                        let ink = if ed.selection.contains_key(&d.key) || over {
+                            ACC
+                        } else {
+                            WHITE
+                        };
+                        center_text(
+                            p,
+                            tag,
+                            &shortened(p, slot_label(d), step - 10. * f, bold(size)),
+                            size,
+                            ink,
+                        );
+                    }
+                    continue;
+                }
+            }
             let Some((id, d)) = devs
                 .iter()
                 .enumerate()
@@ -462,7 +646,7 @@ impl App {
             let caption = if k == 4 {
                 "Goliathus Extended  ·  Basic effects"
             } else {
-                SLOTS[k].2
+                slot_label(d)
             };
             let q = pos2(bounds.center().x, origin.y + y * f);
             let size = (16. * f).max(11.);
@@ -526,18 +710,20 @@ impl App {
             header.height(),
         );
         ed.playback.button(u, playback, self.reduced);
-        ed.layer_controls(
-            u,
-            d,
-            at(
-                playback.right() + 24. * s,
-                header.top(),
-                432. * s,
-                header.height(),
-            ),
-            s,
-        );
-        ed.zone_menu(u, d, header, s);
+        if !basic_board(d) {
+            ed.layer_controls(
+                u,
+                d,
+                at(
+                    playback.right() + 24. * s,
+                    header.top(),
+                    432. * s,
+                    header.height(),
+                ),
+                s,
+            );
+            ed.zone_menu(u, d, header, s);
+        }
         let area = at(
             header.left(),
             header.bottom() + 22. * s,
@@ -562,7 +748,7 @@ impl Editor {
                 header.height(),
             ),
             "groups",
-            if d.blackwidow() {
+            if d.matrix_keyboard() {
                 "Key groups"
             } else {
                 "Zones"
@@ -579,14 +765,21 @@ impl Editor {
         menu(u, &groups, |u| {
             ScrollArea::vertical().max_height(300.).show(u, |u| {
                 u.set_min_width(152.);
-                let mut option = |name: &str, leds: Vec<usize>| {
+                let mut option = |name: &str, mut leds: Vec<usize>| {
+                    leds.retain(|&i| crate::hardware::has_matrix_slot(d.pid, i));
+                    if leds.is_empty() {
+                        return;
+                    }
                     if u.selectable_label(false, name).clicked() {
                         self.select(d, leds);
                         u.memory_mut(|m| m.close_popup());
                     }
                 };
-                if d.blackwidow() {
+                if d.matrix_keyboard() {
                     option("Function keys", (3..=14).collect());
+                    if crate::hardware::keymap::board(d.pid).is_some_and(|b| b.macro_column()) {
+                        option("Macro keys", (1..=5).map(|r| 22 * r).collect());
+                    }
                     option(
                         "Number pad",
                         indices(d).filter(|i| *i > 21 && i % 22 >= 18).collect(),
@@ -647,7 +840,7 @@ impl Editor {
                 ink,
             );
             let size = (16. * s).max(11.);
-            let tag = shortened(p, SLOTS[slot(d)].2, card.width() - 6., bold(size));
+            let tag = shortened(p, slot_label(d), card.width() - 6., bold(size));
             center_text(p, card.center() + vec2(0., 19. * s), &tag, size, ink);
             if a.clicked() && !on {
                 self.focus_device(d);
@@ -666,8 +859,13 @@ impl Editor {
                     .map(move |(b, leds)| (d, b, leds))
             })
             .collect();
-        assignments
-            .sort_by_key(|(d, _, leds)| (leds.len() != 1 || d.pid == BASIC, slot(d) != 2, slot(d)));
+        assignments.sort_by_key(|(d, _, leds)| {
+            (
+                leds.len() != 1 || crate::hardware::wave::single_zone(d),
+                slot(d) != 2,
+                slot(d),
+            )
+        });
         let view_width = (102. * s).max(84.);
         let w = (r.width() - view_width - 8. * s) / 3.;
         for (i, (d, b, leds)) in assignments.iter().take(3).enumerate() {
@@ -690,7 +888,7 @@ impl Editor {
             let caption = format!(
                 "{}  ·  {}",
                 [
-                    "BlackWidow",
+                    slot_label(d),
                     "Basilisk",
                     "Dock",
                     "Firefly",
@@ -829,6 +1027,94 @@ impl Editor {
 mod tests {
     use super::*;
 
+    #[test]
+    fn every_lighting_keyboard_is_editable_and_each_zone_has_one_visible_target() {
+        let ctx = Context::default();
+        setup(&ctx);
+        let mut coverage = [0; 3];
+        for pid in 0..=u16::MAX {
+            let Some(mut d) = crate::hardware::preview_device(pid) else {
+                continue;
+            };
+            if d.kind != Kind::Keyboard {
+                continue;
+            }
+            crate::hardware::wave::add_effects(&mut d);
+            assert_eq!(supported(&d), !d.effects.is_empty(), "{pid:04x}");
+            if !supported(&d) {
+                continue;
+            }
+            let basic = basic_board(&d);
+            coverage[if basic {
+                2
+            } else if d.matrix_keyboard() {
+                0
+            } else {
+                1
+            }] += 1;
+            let mut ed = Editor::default();
+            let scene = Arc::new(seed(&d, None, false));
+            assert!(command(&d, &scene).is_some(), "{pid:04x}");
+            ed.work.set.devices.insert(d.key.clone(), scene);
+            ed.focus_device(&d);
+            let leds: Vec<_> = indices(&d).collect();
+            assert!(!leds.is_empty());
+            if basic {
+                for &effect in &d.effects {
+                    let mut scene = seed(&d, None, false);
+                    scene.leds[0].effect = effect;
+                    let op = command(&d, &Arc::new(scene)).unwrap();
+                    assert!(!op.streamed(&d));
+                }
+            } else {
+                ed.select(&d, leds.clone());
+                ed.add_layer(Effect::Wave);
+                assert!(matches!(
+                    command(&d, &ed.work.set.devices[&d.key]),
+                    Some(Change::Studio(_))
+                ));
+            }
+            let _ = ctx.run(
+                RawInput {
+                    screen_rect: Some(at(0., 0., 1125., 800.)),
+                    ..Default::default()
+                },
+                |ctx| {
+                    CentralPanel::default().show(ctx, |u| {
+                        let mut draw = Drawing::new(u, at(90., 220., 934., 302.));
+                        draw.device(&ed, &d, 0, at(90., 220., 934., 302.), 1.);
+                        let mut visible = BTreeSet::new();
+                        let mut rects: Vec<Rect> = vec![];
+                        let bounds = draw.targets[0].rect.expand(0.01);
+                        for t in &draw.targets {
+                            if let Some(i) = t.zone {
+                                assert!(visible.insert(i));
+                                assert!(
+                                    bounds.contains_rect(t.rect),
+                                    "{pid:04x} {i} {:?} {bounds:?}",
+                                    t.rect
+                                );
+                                assert!(
+                                    rects.iter().all(|r| !r.intersects(t.rect)),
+                                    "{pid:04x} key {i} overlaps"
+                                );
+                                rects.push(t.rect);
+                            }
+                        }
+                        if !basic {
+                            assert_eq!(visible.into_iter().collect::<Vec<_>>(), leds, "{pid:04x}");
+                        }
+                    });
+                },
+            );
+            d.waiting = true;
+            assert!(!supported(&d));
+            d.waiting = false;
+            d.effects.clear();
+            assert!(!supported(&d));
+        }
+        assert_eq!(coverage, [38, 13, 2]);
+    }
     #[test]
     fn hover_keeps_the_device_strip_fixed_and_overflow_devices_are_reachable() {
         let mut devices = demo_devices();

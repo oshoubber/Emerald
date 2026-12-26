@@ -332,7 +332,8 @@ impl Draft {
             v.scroll_acceleration.map(Change::ScrollAcceleration),
             light,
             v.brightness.map(Change::Brightness),
-            d.blackwidow().then(|| Change::Keyboard(v.keyboard.clone())),
+            d.software_keyboard()
+                .then(|| Change::Keyboard(v.keyboard.clone())),
         ]
         .into_iter()
         .flatten()

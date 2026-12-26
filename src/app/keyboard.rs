@@ -82,7 +82,13 @@ fn assignment_card_leaves_room_beside_the_rail() {
 }
 
 impl App {
-    pub(super) fn keyboard_stage(&mut self, u: &mut Ui, layout: &Layout, draft: &mut Draft) {
+    pub(super) fn keyboard_stage(
+        &mut self,
+        u: &mut Ui,
+        layout: &Layout,
+        d: &Device,
+        draft: &mut Draft,
+    ) {
         let mut cfg = draft.value().keyboard;
         let previous = cfg.clone();
         let id = u.id().with("key assignment editor");
@@ -128,7 +134,7 @@ impl App {
                     .or_else(|| u.ctx().pointer_hover_pos())
             })
             .flatten();
-        let hovered = art::draw_keys(&p, board, colors, pointer);
+        let hovered = art::draw_keys(&p, board, colors, pointer, d.pid == 0x024e);
         if let Some((index, name)) = hovered {
             let key = key_for_led(index);
             if source_supported(key) {
@@ -296,8 +302,8 @@ impl App {
                 Some(Assignment::Effect(Effect::Ripple, _)) => {
                     "Release to use Windows input for the keyboard’s Ripple effect."
                 }
-                Some(Assignment::Effect(_, _)) => "Release to change BlackWidow lighting.",
-                _ => "Select a key on the keyboard or from the list.",
+                Some(Assignment::Effect(_, _)) => "Release to change keyboard lighting.",
+                _ => "Windows key map · Applies to all keyboards while active.",
             };
             field_label(&mut editor, note, key_size);
         }
@@ -826,7 +832,7 @@ fn keyboard_art_selects_the_corresponding_windows_keys() {
                 (pos2(586., 157.), NUM_ENTER),
                 (pos2(325., 169.), 0), // Fn is internal to the keyboard.
             ] {
-                let hover = art::draw_keys(&art, rect, &colors, Some(point));
+                let hover = art::draw_keys(&art, rect, &colors, Some(point), false);
                 assert_eq!(key_for_led(hover.unwrap().0), key);
             }
         },

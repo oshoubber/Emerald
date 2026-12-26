@@ -1,7 +1,11 @@
 use super::*;
 
 pub fn power_supported(d: &Device) -> bool {
-    d.brightness && d.effects.contains(&Effect::Off) && !d.waiting
+    // These two docks have no verified volatile brightness restore path.
+    !matches!(d.pid, MOUSE_DOCK | DOCK_V2)
+        && d.brightness
+        && d.effects.contains(&Effect::Off)
+        && !d.waiting
 }
 
 pub fn remembers_brightness(d: &Device) -> bool {

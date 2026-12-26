@@ -5,21 +5,24 @@
 //! https://github.com/user-attachments/files/33941857/seiren-synapse-commands.txt
 use super::mouse::wave as mouse;
 use super::{
-    BASE_STATION, FIREFLY, HidHandle, KEYBOARD, KEYBOARD_COLS, KEYBOARD_ROWS, Lighting,
-    MATRIX_EFFECT, SEIREN, attached_device, lighting_endpoint, read_effect_reply,
+    BASE_STATION, FIREFLY, HidHandle, KEYBOARD_COLS, KEYBOARD_ROWS, Lighting, MATRIX_EFFECT,
+    SEIREN, attached_device, lighting_endpoint, read_effect_reply,
 };
 use crate::model::{Device, Effect, Reading, WAVE_BASE};
 
+#[cfg(test)]
+use super::{BLACKWIDOW_V3, KEYBOARD};
 type Packet = [u8; 90];
 use super::patterns::Frame;
 
-// Only quick Wave on these two models can bypass continuous matrix writes.
+// Only quick Wave on these models can bypass continuous matrix writes.
 // Studio needs software frames even when one of its brushes is Wave.
 pub fn onboard_wave(d: &Device, change: &crate::model::Change) -> bool {
     matches!(
         change,
         crate::model::Change::TimedWave(crate::model::WAVE_MIN..=100)
-    ) && matches!(d.pid, KEYBOARD | BASE_STATION)
+    ) && (super::keyboard_matrix(d.pid) || d.pid == BASE_STATION)
+        && d.effects.contains(&Effect::Wave)
         && supported(d)
 }
 
@@ -34,15 +37,19 @@ fn onboard_packet(light: &Lighting, speed: Option<u8>) -> Result<Packet, String>
 }
 
 pub fn supported(d: &Device) -> bool {
-    d.pid != super::GOLIATHUS
-        && d.effects.contains(&Effect::Wave)
+    !single_zone(d)
+        && (d.effects.contains(&Effect::Wave)
+            || (super::keyboard_matrix(d.pid) && d.effects.contains(&Effect::Static)))
         && (mouse::supported(d)
             || (Layout::new(d.pid).is_some()
                 && Lighting::for_pid(d.pid).is_some_and(|l| l.kind == d.kind)))
 }
 
 pub fn single_zone(d: &Device) -> bool {
-    d.pid == super::GOLIATHUS && d.kind == crate::model::Kind::Mat
+    matches!(
+        (d.pid, d.kind),
+        (super::GOLIATHUS, crate::model::Kind::Mat) | (super::MOUSE_DOCK, crate::model::Kind::Dock)
+    )
 }
 
 pub fn adjustable(d: &Device, effect: Effect) -> bool {
@@ -87,6 +94,7 @@ impl Stream {
         let handle = HidHandle::open(endpoint)?;
         let layout = Layout::new(d.pid).ok_or("Unsupported Wave layout")?;
         let light = Lighting::for_pid(d.pid).ok_or("Unsupported Wave device")?;
+        light.verify_interface(&handle)?;
         // Snapshot only the known effect. Never replay unvalidated firmware bytes,
         // write a profile or change the device's brightness.
         let reply = light.effect_query(d.pid).and_then(|q| {
@@ -98,7 +106,7 @@ impl Stream {
         });
         let restore = restore_packet(d.pid, &light, reply.as_deref().unwrap_or_default());
         Ok(Self(Transport::Matrix(Matrix {
-            reconnect: matches!(d.pid, KEYBOARD | BASE_STATION)
+            reconnect: (super::keyboard_matrix(d.pid) || d.pid == BASE_STATION)
                 .then(|| (endpoint.clone(), handle.usb_serial())),
             resync: false,
             handle,
@@ -240,7 +248,7 @@ pub(super) fn perimeter_phase(pid: u16, led: usize) -> Option<f32> {
     let (first, end) = match pid {
         FIREFLY => (0, MAT_X.len()),
         BASE_STATION => (0, STAND_X.len()),
-        super::DOCK => (0, mouse::DOCK_X.len()),
+        super::DOCK | super::DOCK_V2 => (0, mouse::DOCK_X.len()),
         super::BASILISK_WIRED | super::BASILISK_WIRELESS => (2, mouse::MOUSE_X.len()),
         _ => return None,
     };
@@ -254,7 +262,7 @@ fn strip(pid: u16) -> Option<(&'static [u8], usize)> {
         FIREFLY => Some((MAT_X, 7)),
         BASE_STATION => Some((STAND_X, 7)),
         SEIREN => Some((MIC_X, 12)),
-        super::DOCK => Some((&mouse::DOCK_X, 3)),
+        super::DOCK | super::DOCK_V2 => Some((&mouse::DOCK_X, 3)),
         super::BASILISK_WIRED | super::BASILISK_WIRELESS => Some((&mouse::MOUSE_X, 5)),
         _ => None,
     }
@@ -264,8 +272,8 @@ impl Device {
     pub fn led_count(&self) -> usize {
         if self.waiting || !supported(self) {
             0
-        } else if self.pid == KEYBOARD {
-            KEYBOARD_COLS * KEYBOARD_ROWS
+        } else if let Some(b) = super::keymap::board(self.pid) {
+            b.len()
         } else {
             strip(self.pid).map_or(0, |s| s.0.len())
         }
@@ -273,8 +281,8 @@ impl Device {
 
     /// The same physical centers used to sample light in report order.
     pub fn led_point(&self, led: usize) -> [f32; 2] {
-        if self.pid == KEYBOARD {
-            return super::rings::key_center(led);
+        if super::keyboard_matrix(self.pid) {
+            return super::rings::point(self.pid, led, 0.);
         }
         if let Some((xs, width)) = strip(self.pid)
             && let Some(&x) = xs.get(led)
@@ -302,9 +310,9 @@ struct Layout {
 impl Layout {
     fn new(pid: u16) -> Option<Self> {
         let (strip, width) = match pid {
-            super::GOLIATHUS => (Some(&[0][..]), 1),
-            KEYBOARD => (None, KEYBOARD_COLS),
-            FIREFLY | BASE_STATION | SEIREN => {
+            super::GOLIATHUS | super::MOUSE_DOCK => (Some(&[0][..]), 1),
+            _ if super::keyboard_matrix(pid) => (None, KEYBOARD_COLS),
+            FIREFLY | BASE_STATION | SEIREN | super::DOCK_V2 => {
                 let (coords, width) = strip(pid)?;
                 (Some(coords), width)
             }
@@ -328,45 +336,68 @@ impl Layout {
         first: bool,
         out: &mut [Packet; KEYBOARD_ROWS + 1],
     ) -> usize {
-        if self.width == 1 {
+        if light.pid == super::GOLIATHUS {
             let [r, g, b] = frame.rgb(0, 1, 0.5, 0);
             out[0] = light.payload(MATRIX_EFFECT, &[0, light.zone, 1, 0, 0, 1, r, g, b]);
             return 1;
         }
-        let rows = if self.strip.is_some() {
-            1
-        } else {
-            KEYBOARD_ROWS
-        };
-        let cols = self.strip.map_or(KEYBOARD_COLS, |x| x.len());
         let mut n = 0;
-        // Synapse on Seiren activates custom mode once, BEFORE the first row.
-        if self.compact && first {
-            out[n] = light.payload(MATRIX_EFFECT, &[0, 0, 8, 0, 0, 0]);
-            n += 1;
-        }
-        for row in 0..rows {
-            let mut args = [0; 5 + KEYBOARD_COLS * 3];
-            args[2] = row as u8;
-            args[4] = (cols - 1) as u8;
-            for col in 0..cols {
-                let x = self
-                    .strip
-                    .map_or_else(|| key_x(row, col), |s| s[col] as usize);
-                let i = 5 + 3 * col;
-                let y = if rows == 1 {
-                    0.6
-                } else {
-                    row as f32 / (rows - 1) as f32
+        // Huntsman V3 Pro TKL uses 1F for both custom operations, independent
+        // of its onboard quick effect transaction.
+        let commit_tx = if light.pid == 0x02a7 {
+            0x1f
+        } else {
+            light.transaction
+        };
+        if let Some(board) = super::keymap::board(light.pid) {
+            // Keep the scene and key triggers in logical coordinates. V4 has
+            // a 23rd column. Narrower models retain the padded row report.
+            let mut matrix = [[0u8; 5 + 23 * 3]; KEYBOARD_ROWS];
+            for led in 0..board.len() {
+                let Some((row, col)) = board.cell(led) else {
+                    continue;
                 };
-                args[i..i + 3].copy_from_slice(&frame.rgb(x, self.width, y, row * cols + col));
+                let (x, width, y) = if board.named_keys() {
+                    (key_x(led / 22, led % 22), 22, (led / 22) as f32 / 5.)
+                } else {
+                    let (r, c) = board.display_cell(led);
+                    let (h, w) = board.display_size();
+                    (c, w, r as f32 / (h - 1).max(1) as f32)
+                };
+                let i = 5 + col * 3;
+                matrix[row][i..i + 3].copy_from_slice(&frame.rgb(x, width, y, led));
+            }
+            let tx = match light.pid {
+                // The wired V3 family uses 1F for rows and 3F for the commit.
+                0x024e | 0x025a | 0x0a24 => 0x1f,
+                _ => commit_tx,
+            };
+            let len = 5 + 3 * board.cols.max(22);
+            for (row, args) in matrix.iter_mut().take(board.rows).enumerate() {
+                args[2] = row as u8;
+                args[4] = (board.cols - 1) as u8;
+                out[n] = super::razer_payload(tx, super::MATRIX_CLASS, 3, &args[..len]);
+                n += 1;
+            }
+        } else if let Some(coords) = self.strip {
+            // Seiren activates custom mode once, before the first row.
+            if self.compact && first {
+                out[n] = light.payload(MATRIX_EFFECT, &[0, 0, 8, 0, 0, 0]);
+                n += 1;
+            }
+            let mut args = [0; 5 + KEYBOARD_COLS * 3];
+            args[4] = (coords.len() - 1) as u8;
+            for (col, &x) in coords.iter().enumerate() {
+                let i = 5 + 3 * col;
+                args[i..i + 3].copy_from_slice(&frame.rgb(x as usize, self.width, 0.6, col));
             }
             if self.compact {
-                // The 10-LED report carries 35 bytes but declares 34 (#2896).
-                // Include all 30 RGB bytes, including the final LED's blue channel.
+                // Include the last LED's blue channel despite the declared length (#2896).
                 out[n] = light.payload(3, &args[..35]);
                 out[n][5] = 34;
                 out[n][88] ^= 35 ^ 34;
+            } else if light.pid == super::DOCK_V2 {
+                out[n] = light.payload(3, &args[..5 + 3 * coords.len()]);
             } else {
                 out[n] = light.payload(3, &args);
             }
@@ -376,7 +407,7 @@ impl Layout {
         if !self.compact {
             let mut commit = [0; 12];
             commit[2] = 8;
-            out[n] = light.payload(MATRIX_EFFECT, &commit);
+            out[n] = super::razer_payload(commit_tx, super::MATRIX_CLASS, MATRIX_EFFECT, &commit);
             n += 1;
         }
         n
@@ -403,9 +434,84 @@ mod tests {
     use crate::hardware::hid::volatile_frame;
 
     #[test]
-    fn onboard_routing_is_scoped_to_quick_wave_on_verified_models() {
+    fn every_keyboard_layout_has_distinct_cells_and_valid_volatile_reports() {
+        use super::super::keymap::board;
+        use crate::model::Brush;
+        for pid in 0..=u16::MAX {
+            let Some(b) = board(pid) else { continue };
+            let mut device = crate::hardware::preview_device(pid).unwrap();
+            add_effects(&mut device);
+            assert!(supported(&device), "{pid:04x}");
+            assert_eq!(device.led_count(), b.len());
+            let light = Lighting::for_pid(pid).unwrap();
+            let layout = Layout::new(pid).unwrap();
+            let mut out = [[0; 90]; KEYBOARD_ROWS + 1];
+            let leds = (0..b.len())
+                .map(|i| Brush {
+                    effect: Effect::Static,
+                    color: [i as u8, 55, 71],
+                    ..Default::default()
+                })
+                .collect();
+            let frame = Frame::test_studio(pid, leds, 0., 0.);
+            let n = layout.frame(&light, frame, true, &mut out);
+            assert_eq!(n, b.rows + 1);
+            for (row, p) in out[..b.rows].iter().enumerate() {
+                assert_eq!(&p[6..13], &[15, 3, 0, 0, row as u8, 0, b.cols as u8 - 1]);
+                assert_eq!(
+                    p[1],
+                    match pid {
+                        0x024e | 0x025a | 0x0a24 | 0x02a7 => 0x1f,
+                        _ => light.transaction,
+                    }
+                );
+            }
+            for p in &out[..n] {
+                assert!(volatile_frame(p, false), "{pid:04x}");
+                assert_eq!(p[88], p[2..88].iter().fold(0, |a, b| a ^ b));
+            }
+            assert_eq!(
+                out[n - 1][1],
+                if pid == 0x02a7 {
+                    0x1f
+                } else {
+                    light.transaction
+                }
+            );
+            assert_eq!(&out[n - 1][6..11], &[15, 2, 0, 0, 8]);
+            let mut cells = std::collections::BTreeSet::new();
+            for i in 0..b.len() {
+                if let Some((r, c)) = b.cell(i) {
+                    assert!(r < b.rows && c < b.cols);
+                    assert!(cells.insert((r, c)), "{pid:04x} duplicated cell {r} {c}");
+                    let j = 13 + 3 * c;
+                    assert_eq!(&out[r][j..j + 3], &[i as u8, 55, 71], "{pid:04x} LED {i}");
+                }
+            }
+            if b.named_keys() {
+                assert!(cells.len() >= 61, "{pid:04x} {}", cells.len());
+                for i in [1, 46, 55, 68, 69, 70, 80, 116] {
+                    assert!(b.cell(i).is_some(), "{pid:04x} {i}");
+                }
+            }
+        }
+        for (pid, a, p) in [
+            (0x024e, (3, 2), (2, 11)),
+            (0x025a, (3, 1), (2, 10)),
+            (0x025c, (3, 1), (2, 10)),
+            (0x028d, (3, 3), (2, 12)),
+            (0x0257, (2, 2), (1, 11)),
+            (0x0271, (2, 1), (1, 10)),
+        ] {
+            let b = board(pid).unwrap();
+            assert_eq!(b.cell(68), Some(a));
+            assert_eq!(b.cell(55), Some(p));
+        }
+    }
+    #[test]
+    fn onboard_routing_is_scoped_to_quick_wave_on_compatible_models() {
         use crate::model::Change;
-        for pid in [KEYBOARD, BASE_STATION, FIREFLY, SEIREN] {
+        for pid in [KEYBOARD, BLACKWIDOW_V3, BASE_STATION, FIREFLY, SEIREN] {
             let mut d = Device {
                 pid,
                 kind: Lighting::for_pid(pid).unwrap().kind,
@@ -414,7 +520,7 @@ mod tests {
             };
             assert_eq!(
                 onboard_wave(&d, &Change::TimedWave(75)),
-                matches!(pid, KEYBOARD | BASE_STATION)
+                matches!(pid, KEYBOARD | BLACKWIDOW_V3 | BASE_STATION)
             );
             assert!(!onboard_wave(&d, &Change::TimedWave(0)));
             assert!(!onboard_wave(&d, &Change::Light(Effect::Spectrum, [0; 3])));
@@ -485,6 +591,8 @@ mod tests {
             (FIREFLY, 0x3f, 1, 19),
             (BASE_STATION, 0x3f, 1, 15),
             (SEIREN, 0x52, 1, 10),
+            (super::super::MOUSE_DOCK, 0x3f, 1, 1),
+            (super::super::DOCK_V2, 0xff, 1, 8),
         ] {
             let light = Lighting::for_pid(pid).unwrap();
             let layout = Layout::new(pid).unwrap();
@@ -503,7 +611,14 @@ mod tests {
                         assert_eq!(&p[8..14], &[0, 0, 8, 0, 0, 0]);
                     } else {
                         assert_eq!(&p[8..13], &[0, 0, row, 0, cols - 1]);
-                        assert_eq!(p[5], if pid == SEIREN { 34 } else { 71 });
+                        assert_eq!(
+                            p[5],
+                            match pid {
+                                SEIREN => 34,
+                                super::super::DOCK_V2 => 29,
+                                _ => 71,
+                            }
+                        );
                         if pid == SEIREN {
                             assert_eq!(&p[40..43], &rainbow(0.75)); // includes final blue
                         }
@@ -543,6 +658,39 @@ mod tests {
                 .iter()
                 .all(|p| p[13..79].iter().all(|v| *v == 0))
         );
+    }
+
+    #[test]
+    fn wired_v3_buffers_six_key_rows_then_commits_with_its_effect_transaction() {
+        use crate::model::Brush;
+        let layout = Layout::new(BLACKWIDOW_V3).unwrap();
+        let light = Lighting::for_pid(BLACKWIDOW_V3).unwrap();
+        let mut leds = vec![
+            Brush {
+                effect: Effect::Static,
+                color: [7, 8, 9],
+                ..Default::default()
+            };
+            132
+        ];
+        leds[68].color = [35, 212, 95]; // A
+        leds[55].color = [83, 51, 223]; // P
+        let mut packets = [[0; 90]; KEYBOARD_ROWS + 1];
+        let frame = Frame::test_studio(BLACKWIDOW_V3, leds, 0., 0.);
+        assert_eq!(layout.frame(&light, frame, true, &mut packets), 7);
+        for (row, p) in packets[..6].iter().enumerate() {
+            assert_eq!(p[1], 0x1f);
+            assert_eq!(&p[5..13], &[71, 15, 3, 0, 0, row as u8, 0, 21]);
+        }
+        assert_eq!(&packets[3][19..22], &[35, 212, 95]);
+        assert_eq!(&packets[2][46..49], &[83, 51, 223]);
+        assert_eq!(&packets[0][67..79], &[0; 12]);
+        assert_eq!(packets[6][1], 0x3f);
+        assert_eq!(&packets[6][6..14], &[15, 2, 0, 0, 8, 0, 0, 0]);
+        for p in packets {
+            assert!(volatile_frame(&p, false));
+            assert_eq!(p[88], p[2..88].iter().fold(0, |a, b| a ^ b));
+        }
     }
 
     #[test]

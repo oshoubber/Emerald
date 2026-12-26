@@ -290,7 +290,7 @@ impl Clock {
         let onboard = crate::hardware::wave::onboard_wave(&d, change);
         let accessory = d.kind == crate::model::Kind::Dock && matches!(d.pid, 0x00a4 | 0x0f08);
         let mut wake = accessory.then(AccessoryWake::new);
-        let keyboard = d.blackwidow() && !onboard;
+        let keyboard = crate::hardware::keyboard_matrix(d.pid) && !onboard;
         let worker = thread::Builder::new()
             .name(if onboard { "Onboard Wave" } else { "Lighting" }.into())
             .spawn(move || {

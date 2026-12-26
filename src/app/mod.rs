@@ -717,11 +717,11 @@ impl App {
         // existing worker also releases any remapped keys it was holding.
         self.keyboard_runtime.update(
             &mut self.prefs.keyboard,
-            !self.editor.recording() && self.devices.iter().any(Device::blackwidow),
+            !self.editor.recording() && self.devices.iter().any(Device::software_keyboard),
         );
         if enabled && !self.prefs.keyboard.enabled {
             self.keyboard_apply_stopped = true;
-            for d in self.devices.iter().filter(|d| d.blackwidow()) {
+            for d in self.devices.iter().filter(|d| d.software_keyboard()) {
                 if let Some(s) = self.drafts.get_mut(&d.key) {
                     s.live.keyboard.enabled = false;
                     for op in &mut s.staged {
@@ -883,7 +883,7 @@ impl App {
                             }
                             if (std::env::args().any(|arg| arg == "--customize") || reconnect)
                                 && (first.basilisk()
-                                    || first.blackwidow()
+                                    || first.software_keyboard()
                                     || gamepad::supported(first.pid))
                             {
                                 self.tab = Tab::Customize;
@@ -977,7 +977,11 @@ impl App {
                     if v.audio.microphone.is_some() {
                         self.audio_poll_after = time + 2.;
                     }
-                    if self.devices.iter().any(|d| d.key == key && d.blackwidow()) {
+                    if self
+                        .devices
+                        .iter()
+                        .any(|d| d.key == key && d.software_keyboard())
+                    {
                         v.keyboard.clone_from(&self.prefs.keyboard);
                     }
                     let s = self.drafts.entry(key.clone()).or_default();
@@ -1028,7 +1032,7 @@ impl App {
                             text.push('\n');
                         }
                         if self.save(prefs) {
-                            for d in self.devices.iter().filter(|d| d.blackwidow()) {
+                            for d in self.devices.iter().filter(|d| d.software_keyboard()) {
                                 if let Some(s) = self.drafts.get_mut(&d.key) {
                                     s.live.keyboard.clone_from(&cfg);
                                 }

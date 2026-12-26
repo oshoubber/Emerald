@@ -12,7 +12,7 @@ Emerald is an independent Windows x64 app for selected Razer devices. Open `dist
 
 X hides Emerald in the Windows tray. Minimize keeps it on the taskbar. Click the tray icon or reopen the desktop shortcut to restore the window. Right-click the tray icon to exit.
 
-**Settings → Pause Razer services** is optional. Exit Synapse first, then approve the Windows prompt. Emerald saves and removes the Razer App Engine sign-in entry for your Windows account. It stops and disables Chroma SDK, SDK Server, diagnostics, Experience, Elevation, Gaming Services Updater and Game Manager Service 3 for all users where installed. This persists across restarts even when Emerald is closed. Chroma integrations and Razer updates may be unavailable while paused. Drivers are untouched.
+**Settings → Pause Razer services** is optional. Turn it on to request a normal exit from Synapse and Chroma, then approve the Windows prompt. If an app stays open, use **Exit All Apps** from the Razer tray and retry. Canceling the prompt leaves startup settings unchanged. Closed apps stay closed. Emerald saves and removes the Razer App Engine sign-in entry for your Windows account. It stops and disables Chroma SDK, SDK Server, diagnostics, Experience, Elevation, Gaming Services Updater and Game Manager Service 3 for all users where installed. This persists across restarts even when Emerald is closed. Chroma integrations and Razer updates may be unavailable while paused. Drivers are untouched.
 
 Switch it off from the same Windows account to restore the original sign-in command, each service’s startup mode and the services that were running. Restore before removing Emerald. If you uninstall Synapse first, Emerald skips missing services and the uninstalled launcher. It preserves replacement sign-in entries. The service backup is stored in the machine registry and the sign-in backup in the user registry. If you see **Partly paused** after upgrading, switch off and on again to include the additional components.
 
@@ -21,6 +21,8 @@ Choose a device on the left. Click the DPI reading for precise X and Y values. C
 The Base Station icon in `assets/headset-stand.svg` is adapted from [IcoSVG’s CC0 headphone stand](https://icosvg.com/icon/icosvg-headphone-stand). The native renderer draws its vector strokes at display scale.
 
 Choose Lighting on a device. **Apply changes** sends lighting edits only. After confirmation the checkmark fades and the buttons stay hidden until you edit a setting. Select the current effect again to reapply or share it at its current speed. Devices that cannot confirm their effect may still offer a retry. Escape discards the selected device’s pending edits when no dialog or popup is open.
+
+The original Mouse Dock has one lighting zone. Mouse Dock Pro and Mouse Dock V2 Pro each have eight Studio zones. Support for the original dock and V2 Pro is experimental. Paired mouse discovery and automatic switch-off are specific to Mouse Dock Pro.
 
 **Apply to all** opens a review of the selected effect across connected devices. It skips incompatible devices and conflicting effects, and leaves brightness, audio and other settings alone. For legacy onboard effects each target keeps its own Wave speed unless you enable Copy speed. The confirmation lists the individual speeds. Devices start their animations separately. Open Preferences for the Clear–Matte glass slider, Aurora switch, Synapse status and credits.
 
@@ -36,7 +38,7 @@ Older profiles and devices without streaming support use firmware timing. It sen
 
 ### Onboard Rainbow Wave
 
-The BlackWidow Elite and Base Station Chroma use a temporary onboard effect for quick Rainbow Wave. This avoids continuous USB writes for those two devices. Their animations can drift apart. Studio and other software effects still use streamed frames.
+Matrix keyboards with native Wave support and the Base Station Chroma use a temporary onboard effect for quick Rainbow Wave. This avoids continuous USB writes for those devices. Their animations can drift apart. Studio and other software effects still use streamed frames.
 
 Set `EMERALD_STARTUP_TIMING=1` for a diagnostic launch. The startup log in `%TEMP%\Emerald-wave-<PID>.log` records acknowledgements and stream rates. Acknowledgement confirms that the device accepted a command. Check Windows Kernel-PnP Device Management event 1010 separately for disconnects.
 
@@ -74,7 +76,7 @@ With movement enabled, **From pointer position** replays pixel distances from th
 
 **Set device key or button** learns a key, a standard mouse button or a wheel direction from the device you press. It keeps the original action and triggers the macro on release or scroll outside Emerald. Windows must expose the input and identify the device. For example, a Tartarus key can be distinguished from the same letter on a keyboard with a different product ID. Identical models sharing a vendor and product ID use the same assignment.
 
-**Set keyboard shortcut** works across keyboards. To replace a button action on the Basilisk V3 Pro, choose a macro with a compatible keyboard shortcut in **Customize** and apply the change. The mouse sends that shortcut even when Emerald is closed. If you change the shortcut, update the button too. The BlackWidow Elite can also run a macro by name from **Customize** without a global shortcut.
+**Set keyboard shortcut** works across keyboards. To replace a button action on the Basilisk V3 Pro, choose a macro with a compatible keyboard shortcut in **Customize** and apply the change. The mouse sends that shortcut even when Emerald is closed. If you change the shortcut, update the button too. Recognized Razer keyboards and keypads can also run a macro by name from **Customize** without a global shortcut.
 
 Recordings stay in the editor until saved. Each take stops after five minutes or when it reaches the event or path limit. A macro can hold up to 4,096 events and 30,000 mouse samples. Device assignments store the vendor ID, product ID and input, without a serial number.
 
@@ -111,7 +113,7 @@ Studio previews lighting automatically unless Windows animations are turned off.
 
 ## Additional lighting effects
 
-The BlackWidow Elite, Basilisk V3 Pro, Mouse Dock Pro, Firefly V2, Base Station Chroma and Seiren V3 Chroma offer nine additional effects when their lighting interface is available. Choose one under Lighting and use Apply changes or Apply to all. The Goliathus Extended Chroma keeps its basic onboard effects.
+Matrix keyboards, the Basilisk V3 Pro, Mouse Dock Pro, Firefly V2, Base Station Chroma and Seiren V3 Chroma offer nine additional effects when their lighting interface is available. Choose one under Lighting and use Apply changes or Apply to all. The Goliathus Extended Chroma keeps its basic onboard effects.
 
 - Audio Meter fills from green to red with the peak level of the default Windows playback device. Silence leaves the lights dark. Emerald reads only the level and does not record audio.
 - Fire animates warm flickering flames.
@@ -125,7 +127,11 @@ The BlackWidow Elite, Basilisk V3 Pro, Mouse Dock Pro, Firefly V2, Base Station 
 
 These are Emerald implementations with their own animation timings. Apart from keyboard Reactive, they use the same temporary frames and tray behavior as Rainbow Wave. Close Synapse and keep Emerald running for these effects.
 
-## BlackWidow Elite
+## Keyboard and keypad customization
+
+Every catalogued keyboard and keypad can use software controls when Windows exposes a Razer keyboard input. The key picker lists Windows inputs. Some models have fewer keys, a different layout or special buttons that do not send standard keys. Lighting depends on the model and connection. All lighting-capable keyboard connections appear in Studio. A key map uses ANSI positions. Where only the LED coordinates are known, use the numbered grid to locate lights. Zone keyboards control groups of keys together. A whole-keyboard device offers its onboard effects without a layer stack. Hardware with no supported lighting interface keeps its software controls.
+
+Check the [connection table](docs/lighting-compatibility.md) for your USB ID. New layouts are experimental. To test a layout, try a solid color on a single key before building a scene. Extra underglow and wrist-rest rows are outside the key map.
 
 In Customize, select a key on the US ANSI diagram or find it by name. Choose a keyboard key, mouse button or scroll direction, saved macro, saved profile or keyboard lighting effect. You can also disable the key. Choose a hold key for Hypershift (initially Caps Lock) to access a second layer. Fn, Pause and Num Lock are unavailable as software triggers.
 
@@ -135,7 +141,7 @@ A new press restarts an unfinished burst. Emerald cancels repeats if the target 
 
 Assignments and Snap Tap pairs are saved locally. The **Snap Tap** switch takes effect immediately and keeps its editable pairs. Automatic setup restoration leaves system-wide keyboard controls off at launch. Enable them in Customize or explicitly apply a profile with those controls enabled. Ctrl + Shift + Esc stops them.
 
-These are Windows software rules. They affect every keyboard while the Elite is connected and Emerald is running, including in the tray. Disconnect detection can take two seconds. Raw input games and elevated apps can bypass these controls. The mouse and keyboard use independent Hypershift layers. The game-only option applies to Gaming Mode. Choose a game's executable to include windowed games and exclude other full-screen apps. An empty game list uses Windows full-screen detection. Snap Tap gives the most recently pressed key in a pair priority and resumes the other if still held. Check your game’s rules before using it.
+These are Windows software rules. They affect every keyboard while a supported keyboard is connected and Emerald is running, including in the tray. Disconnect detection can take two seconds. Raw input games and elevated apps can bypass these controls. The mouse and keyboard use independent Hypershift layers. The game-only option applies to Gaming Mode. Choose a game's executable to include windowed games and exclude other full-screen apps. An empty game list uses Windows full-screen detection. Snap Tap gives the most recently pressed key in a pair priority and resumes the other if still held. Check your game’s rules before using it.
 
 A macro, profile or lighting assignment runs once when you release the key. A macro assigned to a key can be saved without a global shortcut. Choose unique names for macros and profiles. If you rename or delete one, update the key assignment. A lighting assignment targets the keyboard. Use a saved profile to switch effects across devices.
 

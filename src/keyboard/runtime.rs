@@ -171,7 +171,7 @@ impl Runtime {
         match self.state() {
             OFF => "Keyboard controls are off",
             EMPTY => "No keyboard rules enabled",
-            WAITING => "Waiting for BlackWidow Elite",
+            WAITING => "Waiting for a supported keyboard",
             RELEASE => "Release held keys to start",
             ACTIVE => {
                 if let Some(w) = &self.worker
@@ -263,7 +263,7 @@ fn monitor(config: &Config, shared: &Arc<Shared>) {
     let mut present = false;
     while !shared.stop.load(Relaxed) && shared.state.load(Relaxed) < FAULT {
         if Instant::now() >= next_scan {
-            present = elite_present();
+            present = supported_keyboard_present();
             next_scan = Instant::now() + Duration::from_secs(2);
         }
         let mut shell = 0;
@@ -334,19 +334,25 @@ impl Drop for HookThread {
     }
 }
 
-fn elite_path(path: &str) -> bool {
-    path.split('#').nth(1).is_some_and(|id| {
-        let mut parts = id.split('&');
-        parts
-            .next()
-            .is_some_and(|s| s.eq_ignore_ascii_case("VID_1532"))
-            && parts
-                .next()
-                .is_some_and(|s| s.eq_ignore_ascii_case("PID_0228"))
-    })
+fn supported_keyboard_path(path: &str) -> bool {
+    let Some(fields) = path.split('#').nth(1) else {
+        return false;
+    };
+    // Only match the hardware ID, never a serial number or a mouse's keyboard collection.
+    let id = fields.to_ascii_lowercase();
+    let Some(pid) = id
+        .strip_prefix("vid_1532&pid_")
+        .or_else(|| id.split_once("vid&00021532_pid&").map(|(_, pid)| pid))
+        .and_then(|rest| rest.split(['&', '_']).next())
+    else {
+        return false;
+    };
+    pid.len() == 4
+        && pid.bytes().all(|v| v.is_ascii_hexdigit())
+        && u16::from_str_radix(pid, 16).is_ok_and(supports_pid)
 }
 
-fn elite_present() -> bool {
+fn supported_keyboard_present() -> bool {
     let mut count = 0;
     let size = size_of::<RAWINPUTDEVICELIST>() as u32;
     if unsafe { GetRawInputDeviceList(null_mut(), &mut count, size) } != 0 || count > 4096 {
@@ -371,7 +377,7 @@ fn elite_present() -> bool {
                     &mut len,
                 )
             };
-            result != u32::MAX && elite_path(&String::from_utf16_lossy(&name))
+            result != u32::MAX && supported_keyboard_path(&String::from_utf16_lossy(&name))
         })
 }
 
@@ -968,8 +974,33 @@ mod tests {
         };
         assert_eq!(up.wScan, 0x1c);
         assert_eq!(up.dwFlags, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP);
-        assert!(elite_path(r"\\?\HID#VID_1532&PID_0228&MI_00#..."));
-        assert!(!elite_path(r"\\?\HID#VID_1532&PID_0229&MI_00#..."));
+        assert!(supported_keyboard_path(
+            r"\\?\HID#VID_1532&PID_0228&MI_00#..."
+        ));
+        assert!(supported_keyboard_path(
+            r"\\?\HID#vid_1532&pid_024e&MI_00#..."
+        ));
+        assert!(!supported_keyboard_path(
+            r"\\?\HID#VID_1532&PID_024E1&MI_00#..."
+        ));
+        assert!(!supported_keyboard_path(
+            r"\\?\HID#VID_1234&PID_024E&MI_00#..."
+        ));
+        assert!(!supported_keyboard_path(
+            r"\\?\HID#VID_1532&PID_0229&MI_00#..."
+        ));
+        assert!(!supported_keyboard_path(
+            r"\\?\HID#VID_1532&PID_00AB&MI_00#..."
+        ));
+        assert!(supported_keyboard_path(
+            r"\\?\HID#VID_1532&PID_025C&MI_00#..."
+        ));
+        assert!(supported_keyboard_path(
+            r"\\?\HID#VID_1532&PID_022B&MI_00#..."
+        ));
+        assert!(supported_keyboard_path(
+            r"\\?\HID#{00001812}_VID&00021532_PID&0257_REV&0001#..."
+        ));
     }
 
     #[test]
@@ -1034,8 +1065,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "Read-only device enumeration requires a connected BlackWidow Elite"]
-    fn connected_elite_passes_presence_check() {
-        assert!(elite_present());
+    #[ignore = "Read-only device enumeration requires a connected Razer keyboard"]
+    fn connected_keyboard_passes_presence_check() {
+        assert!(supported_keyboard_present());
     }
 }

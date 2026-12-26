@@ -192,7 +192,7 @@ impl App {
             && self.capture.is_some()
             && self.overlay.is_none()
             && std::env::args().any(|arg| arg == "--assignment-fixture")
-            && (d.basilisk() || d.blackwidow())
+            && (d.basilisk() || d.software_keyboard())
         {
             let target = if d.basilisk() {
                 draft.live.buttons = crate::hardware::mouse_bindings::captured_buttons();
@@ -570,8 +570,8 @@ impl App {
             42. * s,
             WHITE,
         );
-        if self.tab == Tab::Customize && d.blackwidow() {
-            self.keyboard_stage(u, layout, draft);
+        if self.tab == Tab::Customize && d.software_keyboard() {
+            self.keyboard_stage(u, layout, d, draft);
         } else if self.tab == Tab::Customize && d.basilisk() && !d.waiting {
             self.mouse_stage(u, layout, draft);
         } else {
@@ -791,6 +791,8 @@ impl App {
                 pos2(x + 11. * s, y),
                 if tabs[0].0 == Tab::Light {
                     0xe706
+                } else if tabs[0].0 == Tab::Customize {
+                    0xe765
                 } else {
                     0xe9d9
                 },
@@ -869,21 +871,31 @@ impl App {
         }
         match self.tab {
             Tab::Customize if d.basilisk() => self.mouse_controls(&mut contents, layout, d, draft),
-            Tab::Customize if d.blackwidow() => {
+            Tab::Customize if d.software_keyboard() => {
                 self.keyboard_controls(&mut contents, layout, draft)
             }
             Tab::Mouse if !tabs.is_empty() => self.performance(&contents, layout, d, draft),
             Tab::Audio | Tab::Controls if d.seiren() => self.microphone(&contents, layout, draft),
             Tab::Light if !tabs.is_empty() => self.lighting(&contents, layout, d, draft),
             _ => {
-                let y = r.top() + 132. * h;
-                centered(&p, pos2(r.center().x, y), "Detected only", 22. * s, WHITE);
-                paragraph(
+                let center = r.center();
+                centered(
                     &p,
-                    r.left() + 28. * s,
-                    y + 28. * s,
-                    r.width() - 56. * s,
-                    "No editable settings are available on this connection.",
+                    center - vec2(0., 17. * s),
+                    "Detected only",
+                    22. * s,
+                    WHITE,
+                );
+                let message = if d.note == "Lighting interface unavailable" {
+                    "Lighting interface unavailable on this connection."
+                } else {
+                    "No controls available on this connection."
+                };
+                p.text(
+                    center + vec2(0., 17. * s),
+                    Align2::CENTER_CENTER,
+                    message,
+                    FontId::proportional(14. * s),
                     MUTED,
                 );
             }
@@ -1264,7 +1276,7 @@ impl App {
             }
             let hint = match active {
                 Some(Effect::Ambient) => "Samples primary display colors",
-                Some(Effect::Ripple) if d.blackwidow() => "Follows Windows key presses",
+                Some(Effect::Ripple) if d.kind == Kind::Keyboard => "Follows Windows key presses",
                 Some(Effect::Ripple) => "Follows mouse clicks",
                 _ => "",
             };
@@ -1661,7 +1673,7 @@ fn available_tabs(d: &Device) -> Vec<(Tab, &'static str)> {
     if d.dpi_max.is_some() || !d.rates.is_empty() || d.idle {
         tabs.push((Tab::Mouse, "Performance"));
     }
-    if d.basilisk() || d.blackwidow() {
+    if d.basilisk() || d.software_keyboard() {
         tabs.push((Tab::Customize, "Customize"));
     }
     if !d.effects.is_empty() || d.brightness {
@@ -1867,6 +1879,22 @@ fn wave_slider(u: &Ui, bar: Rect, rate: &mut u16, delay: Option<u8>, s: f32, leg
     };
     centered(p, pt, "Default", font, ink);
     changed
+}
+
+#[test]
+fn blackwidow_v3_has_software_controls_without_elite_matrix_writes() {
+    let mut d = crate::hardware::preview_device(0x024e).unwrap();
+    assert_eq!(
+        available_tabs(&d).iter().map(|x| x.1).collect::<Vec<_>>(),
+        ["Customize", "Lighting"]
+    );
+    assert!(service::valid(&d, &Change::Keyboard(Default::default())));
+    assert!(!service::valid(&d, &Change::Keys(vec![[0; 3]; 132])));
+    d.waiting = true;
+    assert!(!d.software_keyboard());
+    d.waiting = false;
+    d.kind = Kind::Dock;
+    assert!(!d.software_keyboard());
 }
 
 #[test]

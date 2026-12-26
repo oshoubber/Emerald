@@ -6,14 +6,15 @@ const KEYBOARD_SIZE: Vec2 = vec2(620.0, 218.0);
 const KEY_LABEL: Color32 = rgb(211, 231, 219);
 const SHIFT_LABEL: Color32 = rgb(156, 186, 168);
 
-/// Draws the ANSI BlackWidow Elite with row-major hardware colors and reports the LED under the pointer.
+/// Shared Windows key map. These are software inputs, independent of the LED matrix.
 pub fn draw_keys(
     painter: &Painter,
     rect: Rect,
     colors: &[[u8; 3]],
     pointer: Option<Pos2>,
+    v3_media: bool,
 ) -> Option<(usize, String)> {
-    draw_keyboard(painter, rect, pointer, |index, _| {
+    draw_keyboard(painter, rect, pointer, v3_media, |index, _| {
         colors
             .get(index)
             .map_or(Color32::BLACK, |&[r, g, b]| rgb(r, g, b))
@@ -24,6 +25,7 @@ fn draw_keyboard(
     painter: &Painter,
     rect: Rect,
     pointer: Option<Pos2>,
+    v3_media: bool,
     key_color: impl Fn(usize, Rect) -> Color32,
 ) -> Option<(usize, String)> {
     let painter = painter.with_clip_rect(rect);
@@ -32,6 +34,28 @@ fn draw_keyboard(
     art.fill(base, 10.0, rgb(7, 17, 14));
     art.frame(base, 10.0, 1.05, rgb(66, 100, 84));
     for tile in tiles() {
+        // The wired V3 combines track controls in one media button beside a volume roller.
+        if v3_media && (18..=21).contains(&tile.index) {
+            let center = match tile.index {
+                19 => pos2(523., 36.5),
+                21 => pos2(567., 36.5),
+                _ => continue,
+            };
+            let size = if tile.index == 19 {
+                vec2(28., 19.)
+            } else {
+                vec2(48., 17.)
+            };
+            paint_tile(
+                &art,
+                &Tile {
+                    housing: Rect::from_center_size(center, size),
+                    label: if tile.index == 19 { "Play" } else { "Mute" },
+                    ..*tile
+                },
+            );
+            continue;
+        }
         paint_tile(&art, tile);
     }
     art.hovered.into_inner()
@@ -570,7 +594,7 @@ mod tests {
                 let frame = context.run(input, |context| {
                     let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new("keys"));
                     let painter = context.layer_painter(layer);
-                    draw_keys(&painter, rect, &[], None);
+                    draw_keys(&painter, rect, &[], None, false);
                 });
                 let mut tile = Rect::NOTHING;
                 let mut shifted = None;

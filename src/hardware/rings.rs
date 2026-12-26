@@ -47,8 +47,22 @@ pub fn key_center(led: usize) -> Point {
 // Repeated columns along a vertical edge must have distinct heights.
 pub fn point(pid: u16, led: usize, u: f32) -> Point {
     let x = 2. * u - 1.;
+    if let Some(b) = super::keymap::board(pid) {
+        if b.named_keys() {
+            return key_center(led);
+        }
+        let (r, c) = b.display_cell(led);
+        let (h, w) = b.display_size();
+        let scale = |i: usize, n: usize| {
+            if n == 1 {
+                0.
+            } else {
+                2. * i as f32 / (n - 1) as f32 - 1.
+            }
+        };
+        return [11.43 * scale(c, w), 2.5 * scale(r, h)];
+    }
     match pid {
-        super::KEYBOARD => key_center(led),
         super::FIREFLY => [
             8. * x,
             match led {
@@ -67,7 +81,8 @@ pub fn point(pid: u16, led: usize, u: f32) -> Point {
             },
         ],
         super::SEIREN => [5. * x, if led < 6 { -2. } else { 2. }],
-        super::DOCK => [4. * x, [-4., -4., -4., 0., 4., 4., 4., 0.][led]],
+        super::MOUSE_DOCK => [0.; 2],
+        super::DOCK | super::DOCK_V2 => [4. * x, [-4., -4., -4., 0., 4., 4., 4., 0.][led]],
         _ => [
             4. * x,
             match led {

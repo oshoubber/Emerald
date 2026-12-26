@@ -301,7 +301,15 @@ impl HidHandle {
             (7, 64) => true,
             _ => return Err("Unsupported Wave lighting interface".into()),
         };
-        if payloads.is_empty() || !payloads.iter().all(|p| volatile_frame(p, compact)) {
+        if payloads.is_empty()
+            || !payloads.iter().all(|p| {
+                volatile_frame(p, compact)
+                    && (p[1] != 0x9f
+                        || (super::keyboard_matrix(self.pid)
+                            && super::Lighting::for_pid(self.pid)
+                                .is_some_and(|l| l.transaction == 0x9f)))
+            })
+        {
             return Err("Invalid Wave lighting report".into());
         }
         let _guard = self
@@ -319,7 +327,7 @@ impl HidHandle {
             } else if verify && needs_frame_reply(self.pid, p[7]) {
                 // Keyboard rows are buffered and the final mode command commits
                 // the frame. Verify that commit once without replaying it.
-                let timing = if self.pid == super::KEYBOARD {
+                let timing = if super::keyboard_matrix(self.pid) {
                     ReplyTiming {
                         retry_frame: false,
                         ..ReplyTiming::frame()
@@ -483,12 +491,17 @@ pub(super) fn volatile_frame(p: &[u8; 90], compact: bool) -> bool {
         && if compact {
             p[1] == 0x52 && p[5] <= 54
         } else {
-            matches!(p[1], 0x1f | 0x3f | 0xff) && p[5] <= 80
+            matches!(p[1], 0x1f | 0x3f | 0x9f | 0xff) && p[5] <= 80
         }
 }
 
 fn needs_frame_reply(pid: u16, command: u8) -> bool {
-    pid != super::KEYBOARD || command != 3
+    // These firmware families send neither a row nor a custom-mode reply.
+    // Other keyboards acknowledge the final commit after buffering rows.
+    if matches!(pid, 0x0287 | 0x028d | 0x02a5 | 0x02cd) && command == super::MATRIX_EFFECT {
+        return false;
+    }
+    !super::keyboard_matrix(pid) || command != 3
 }
 
 fn matches_request(request: &[u8], response: &[u8]) -> bool {
@@ -1002,6 +1015,16 @@ fn only_verified_frame_writes_retry_unrelated_replies() {
 #[test]
 fn blackwidow_buffers_rows_without_waiting_for_unrelated_replies() {
     assert!(!needs_frame_reply(super::KEYBOARD, 3));
+    assert!(!needs_frame_reply(super::BLACKWIDOW_V3, 3));
+    assert!(needs_frame_reply(
+        super::BLACKWIDOW_V3,
+        super::MATRIX_EFFECT
+    ));
     assert!(needs_frame_reply(super::KEYBOARD, super::MATRIX_EFFECT));
     assert!(needs_frame_reply(super::FIREFLY, 3));
+    for pid in [0x0287, 0x028d, 0x02a5, 0x02cd] {
+        assert!(!needs_frame_reply(pid, 3));
+        assert!(!needs_frame_reply(pid, super::MATRIX_EFFECT));
+    }
+    assert!(needs_frame_reply(0x025c, super::MATRIX_EFFECT));
 }

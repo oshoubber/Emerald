@@ -1,8 +1,10 @@
 //! Studio composites visible layers per physical LED. A single set of input
 //! samples drives every assignment on a device at the shared frame time.
 use super::*;
+#[cfg(test)]
+use crate::hardware::KEYBOARD;
 use crate::{
-    hardware::{BASE_STATION, DOCK, FIREFLY, KEYBOARD, SEIREN},
+    hardware::{BASE_STATION, DOCK, FIREFLY, SEIREN, has_matrix_slot, keyboard_matrix},
     model::{Blend, Brush, Device},
 };
 use std::f32::consts::TAU;
@@ -23,7 +25,7 @@ fn physical_key(led: usize) -> bool {
 }
 
 impl Inputs {
-    pub fn new(effect: Effect, scene: Option<&Scene>) -> Self {
+    pub fn new(pid: u16, effect: Effect, scene: Option<&Scene>) -> Self {
         let mut inputs = Self {
             still: true,
             meters: 0,
@@ -36,7 +38,7 @@ impl Inputs {
         };
         let count = scene.map_or(1, |s| s.leds.len());
         for i in 0..count {
-            if count == 132 && !physical_key(i) {
+            if count == 132 && !has_matrix_slot(pid, i) {
                 continue;
             }
             let mut meter = false;
@@ -100,7 +102,7 @@ impl Brush {
 // Rotate in physical layout space, then fit the projected extent to [0,1].
 fn projection(pid: u16, [x, y]: rings::Point, angle: u16) -> (f32, f32) {
     let (w, h) = match pid {
-        KEYBOARD => (11.43, 2.75),
+        _ if keyboard_matrix(pid) => (11.43, 2.75),
         FIREFLY => (8., 6.),
         BASE_STATION => (5., 4.),
         SEIREN => (5., 2.),
@@ -142,7 +144,7 @@ impl Frame {
     }
 
     fn paint(&self, b: &Brush, led: usize, p: rings::Point, demo: bool) -> Rgb {
-        if b.intensity == 0 || (self.pid == KEYBOARD && !physical_key(led)) {
+        if b.intensity == 0 || !has_matrix_slot(self.pid, led) {
             return [0; 3];
         }
         let speed = f32::from(b.speed) / 50.;
@@ -172,13 +174,15 @@ impl Frame {
             Effect::Ripple => b.pulse(self.rings.ripple(p, speed, width)),
             Effect::Reactive => {
                 // Windows reports a single VK_RETURN for both Enter keys.
-                let key = (self.pid == KEYBOARD && !matches!(led, 121 | 122)).then_some(
-                    if !demo && led == 4 * 22 + 21 {
-                        rings::key_center(3 * 22 + 14)
-                    } else {
-                        p
-                    },
-                );
+                let key = (crate::hardware::keymap::board(self.pid)
+                    .is_some_and(|b| b.named_keys())
+                    && physical_key(led)
+                    && !matches!(led, 121 | 122))
+                .then_some(if !demo && led == 4 * 22 + 21 {
+                    rings::key_center(3 * 22 + 14)
+                } else {
+                    p
+                });
                 b.pulse(self.rings.reactive(key, speed))
             }
             Effect::Starlight => b.pulse(starlight(seed, t)),
@@ -216,7 +220,7 @@ impl Scene {
     /// No audio, input hooks, screen capture or device access in the editor.
     pub fn preview(&self, d: &Device, seconds: f64) -> Vec<Rgb> {
         let time = seconds.rem_euclid(3600.) as f32;
-        let inputs = Inputs::new(Effect::Off, Some(self));
+        let inputs = Inputs::new(d.pid, Effect::Off, Some(self));
         let mut frame = Frame {
             pid: d.pid,
             time,
@@ -231,11 +235,12 @@ impl Scene {
                         .stack(i)
                         .any(|(b, _, _)| b.effect == Effect::Reactive && b.intensity > 0)
                         && physical_key(i)
+                        && has_matrix_slot(d.pid, i)
                         && !matches!(i, 121 | 122))
                     .then_some(i)
                 })
             };
-            let n = if d.blackwidow() {
+            let n = if d.matrix_keyboard() {
                 reactive().count()
             } else {
                 0
@@ -246,7 +251,7 @@ impl Scene {
                 let origin = if n > 0 {
                     let index = (last - back).rem_euclid(n as i32) as usize;
                     d.led_point(reactive().nth(index).unwrap())
-                } else if d.blackwidow() {
+                } else if d.matrix_keyboard() {
                     d.led_point(68)
                 } else {
                     match d.pid {
@@ -284,7 +289,7 @@ impl Frame {
             name: "Demo".into(),
             leds,
         };
-        let inputs = Inputs::new(Effect::Static, Some(&scene));
+        let inputs = Inputs::new(pid, Effect::Static, Some(&scene));
         let mut f = Self {
             scene: Some(Arc::new(scene)),
             single_meter: inputs.meters == 1,
@@ -293,7 +298,7 @@ impl Frame {
             time,
             ..Self::default()
         };
-        f.rings.push(if pid == KEYBOARD {
+        f.rings.push(if keyboard_matrix(pid) {
             rings::key_center(69)
         } else {
             [0., -4.]
@@ -333,7 +338,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<Change>(&encoded).unwrap(), op);
         assert!(!service::valid(
             &Device {
-                pid: 0x024e,
+                pid: 0x023f,
                 ..d.clone()
             },
             &op
@@ -373,7 +378,7 @@ mod tests {
         };
         scene.leds[0].effect = Effect::Ambient;
         scene.leds[0].intensity = 0;
-        let inputs = Inputs::new(Effect::Static, Some(&scene));
+        let inputs = Inputs::new(DOCK, Effect::Static, Some(&scene));
         assert!(inputs.still);
         assert!(!inputs.display);
         assert!(inputs.press_life.is_none());
@@ -383,7 +388,7 @@ mod tests {
         scene.leds[2].effect = Effect::Reactive;
         scene.leds[3].effect = Effect::Ripple;
         scene.leds[3].speed = 20;
-        let inputs = Inputs::new(Effect::Static, Some(&scene));
+        let inputs = Inputs::new(DOCK, Effect::Static, Some(&scene));
         assert!(!inputs.still);
         assert!(inputs.display);
         assert_eq!(inputs.meters, 1);
@@ -409,7 +414,7 @@ mod tests {
                 b.effect = Effect::Ambient;
             }
         }
-        let inputs = Inputs::new(Effect::Off, Some(&s));
+        let inputs = Inputs::new(KEYBOARD, Effect::Off, Some(&s));
         assert!(inputs.still && !inputs.display);
     }
 
@@ -520,7 +525,7 @@ mod tests {
                 hidden: false,
             });
         }
-        let inputs = |s: &Scene| Inputs::new(Effect::Off, Some(s));
+        let inputs = |s: &Scene| Inputs::new(KEYBOARD, Effect::Off, Some(s));
         let covered = inputs(&scene);
         assert!(
             covered.still

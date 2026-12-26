@@ -30,6 +30,11 @@ use crate::model::{Change, Device, Effect, Kind, Reading};
 
 const KEYBOARD: u16 = 0x0228;
 #[cfg(test)]
+const BLACKWIDOW_V3: u16 = 0x024E;
+
+pub(crate) mod keymap;
+pub(crate) use keymap::{has_matrix_slot, keyboard_matrix};
+#[cfg(test)]
 const V4_PRO: u16 = 0x028D;
 #[cfg(test)]
 const V3_PRO_WIRED: u16 = 0x025A;
@@ -39,7 +44,9 @@ const FIREFLY: u16 = 0x0C04;
 const GOLIATHUS: u16 = 0x0C02;
 const BASE_STATION: u16 = 0x0F08;
 const SEIREN: u16 = 0x056F;
+const MOUSE_DOCK: u16 = 0x007E;
 const DOCK: u16 = 0x00A4;
+const DOCK_V2: u16 = 0x00F1;
 const BASILISK_WIRED: u16 = 0x00AA;
 const BASILISK_WIRELESS: u16 = 0x00AB;
 const MATRIX_CLASS: u8 = 0x0F;
@@ -53,6 +60,7 @@ const KEYBOARD_COLS: usize = 22;
 static ATTACHED: Mutex<BTreeMap<String, DeviceRoute>> = Mutex::new(BTreeMap::new());
 
 struct Lighting {
+    pid: u16,
     name: &'static str,
     kind: Kind,
     transaction: u8,
@@ -74,6 +82,8 @@ impl Lighting {
                 true,
                 true,
             ),
+            MOUSE_DOCK => ("Razer Mouse Dock", Kind::Dock, 0x3F, 0, false, false),
+            DOCK_V2 => ("Razer Mouse Dock V2 Pro", Kind::Dock, 0xFF, 0, true, true),
             FIREFLY => ("Razer Firefly V2", Kind::Mat, 0x3F, 0, true, false),
             GOLIATHUS => (
                 "Razer Goliathus Extended Chroma",
@@ -93,8 +103,8 @@ impl Lighting {
             ),
             SEIREN => ("Razer Seiren V3 Chroma", Kind::Audio, 0x52, 0, true, true),
             _ => {
-                // Basic effects only. These models use the same extended effect and brightness
-                // payloads. Their physical matrix layouts are model-specific.
+                // The extended effect and brightness protocol is shared. Studio maps
+                // the physical rows independently for each family.
                 let model = catalog::lookup(pid)?;
                 if let Some(tx) = model.lighting_tx {
                     (model.name, model.kind, tx, 5, true, true)
@@ -102,6 +112,7 @@ impl Lighting {
                     let (transaction, zone, breathing, wave) =
                         lighting_catalog::extended_lighting(pid)?;
                     return Some(Self {
+                        pid,
                         name: model.name,
                         kind: model.kind,
                         transaction,
@@ -115,6 +126,7 @@ impl Lighting {
             }
         };
         Some(Self {
+            pid,
             name,
             kind,
             transaction,
@@ -144,6 +156,8 @@ impl Lighting {
             "Lighting interface unavailable"
         } else if pid == SEIREN {
             "Microphone and lighting controls"
+        } else if matches!(pid, MOUSE_DOCK | DOCK_V2) {
+            "Experimental onboard lighting"
         } else if self.kind == Kind::Keyboard && pid != KEYBOARD {
             "Hardware testing pending"
         } else {
@@ -176,6 +190,13 @@ impl Lighting {
         let led = self.zone;
         match effect {
             Effect::Off => self.payload(MATRIX_EFFECT, &[self.storage, led, 0, 0, 0, 0]),
+            // Reclusa uses a separate transaction for its onboard static effect.
+            Effect::Static if self.pid == 0x02e3 => razer_payload(
+                0x3f,
+                MATRIX_CLASS,
+                MATRIX_EFFECT,
+                &[self.storage, led, 1, 0, 0, 1, r, g, b],
+            ),
             Effect::Static => {
                 self.payload(MATRIX_EFFECT, &[self.storage, led, 1, 0, 0, 1, r, g, b])
             }
@@ -192,7 +213,29 @@ impl Lighting {
     }
 
     fn wave_payload(&self, delay: u8) -> [u8; 90] {
-        self.payload(MATRIX_EFFECT, &[self.storage, self.zone, 4, 1, delay, 0])
+        let direction = if self.pid == DOCK_V2 { 2 } else { 1 };
+        self.payload(
+            MATRIX_EFFECT,
+            &[self.storage, self.zone, 4, direction, delay, 0],
+        )
+    }
+
+    fn brightness_query(&self) -> (u8, [u8; 90]) {
+        // The V2 Pro reports brightness on the docked LED but writes to the whole ring.
+        let zone = if self.pid == DOCK_V2 { 0x0F } else { self.zone };
+        (
+            zone,
+            self.payload(MATRIX_READ_BRIGHTNESS, &[STORE, zone, 0]),
+        )
+    }
+
+    fn verify_interface(&self, handle: &HidHandle) -> Result<(), String> {
+        if self.pid == DOCK_V2 {
+            // Validate both Studio and onboard writes on the actual V2 Pro handle.
+            let (zone, request) = self.brightness_query();
+            read_brightness_reply(&handle.exchange_razer(0, request)?, zone)?;
+        }
+        Ok(())
     }
 
     fn effect_query(&self, pid: u16) -> Option<[u8; 90]> {
@@ -342,6 +385,10 @@ fn merge_connection_routes(
     }
 }
 
+pub(crate) fn keyboard_product(pid: u16) -> bool {
+    catalog::lookup(pid).is_some_and(|model| model.kind == Kind::Keyboard)
+}
+
 pub(crate) fn preview_device(pid: u16) -> Option<Device> {
     let entry = catalog::lookup(pid)?;
     let lighting = Lighting::for_pid(pid);
@@ -429,7 +476,9 @@ pub fn discover() -> Result<Vec<Device>, String> {
                             .unwrap_or_else(|| format!("Razer USB device {pid:04X}")),
                         kind: model.as_ref().map_or(Kind::Other, |m| m.kind),
                         connection: model.map_or("USB", |m| m.link.label()).into(),
-                        note: if wolverine::supported(pid) {
+                        note: if keyboard_product(pid) {
+                            "Windows keyboard controls"
+                        } else if wolverine::supported(pid) {
                             "Experimental controller support. Use PC mode for onboard changes."
                         } else {
                             "No controls available for this device"
@@ -541,8 +590,8 @@ fn read_light(pid: u16, lighting: &Lighting, endpoints: &[HidEndpoint]) -> Resul
         reading.mic = seiren::read(&handle);
     }
     if lighting.brightness_readable {
-        let request = lighting.payload(MATRIX_READ_BRIGHTNESS, &[STORE, lighting.zone, 0]);
-        match query(request).and_then(|r| read_brightness_reply(&r, lighting.zone)) {
+        let (zone, request) = lighting.brightness_query();
+        match query(request).and_then(|r| read_brightness_reply(&r, zone)) {
             Ok(level) => reading.brightness = Some(level),
             Err(note) => reading.note = note,
         }
@@ -681,6 +730,18 @@ fn lighting_endpoint(pid: u16, endpoints: &[HidEndpoint]) -> Option<&HidEndpoint
         }
         return None;
     }
+    if matches!(pid, 0x02ba | 0x02cf | 0x02e3 | 0x02ea) {
+        // No fixed Windows interface index for these firmware variants.
+        // Require one unambiguous extended report on a known usage pair.
+        let mut candidates = endpoints.iter().filter(|ep| {
+            ep.pid == pid
+                && ep.feature_len == 91
+                && ep.interface.is_some()
+                && matches!((ep.usage_page, ep.usage), (1, 2) | (12, 1))
+        });
+        let ep = candidates.next()?;
+        return candidates.next().is_none().then_some(ep);
+    }
     if pid == SEIREN {
         let mut matches = endpoints.iter().filter(|ep| {
             ep.pid == SEIREN
@@ -706,6 +767,7 @@ fn apply_light(
 ) -> Result<(), String> {
     let endpoint = lighting_endpoint(pid, endpoints).ok_or("Lighting interface unavailable")?;
     let handle = HidHandle::open(endpoint)?;
+    lighting.verify_interface(&handle)?;
     if let Change::Keys(colors) = change
         && pid == KEYBOARD
     {
@@ -800,7 +862,7 @@ mod tests {
         let mut catalog: BTreeMap<_, _> = (0..=u16::MAX)
             .filter_map(|pid| catalog::lookup(pid).map(|entry| (pid, entry)))
             .collect();
-        let mut counts = [0; 4];
+        let mut counts = [0; 5];
         for row in include_str!("../../docs/lighting-compatibility.md")
             .lines()
             .filter_map(|line| line.strip_prefix("| 0x"))
@@ -814,7 +876,10 @@ mod tests {
             let controls = cells.nth(1).unwrap();
             let (expected, category) = match pid {
                 _ if wolverine::pc_mode(pid) => ("Controller (experimental)", 3),
-                KEYBOARD => ("Keys + lighting", 0),
+                _ if keyboard_product(pid) && Lighting::for_pid(pid).is_some() => {
+                    ("Keys + lighting", 0)
+                }
+                _ if keyboard_product(pid) => ("Keys", 4),
                 0x00a4 => ("Dock + lighting", 0),
                 0x00aa | 0x00ab => ("Mouse + lighting", 0),
                 _ if Lighting::for_pid(pid).is_some() => ("Lighting", 0),
@@ -828,7 +893,33 @@ mod tests {
             catalog.is_empty(),
             "missing product IDs in the compatibility table"
         );
-        assert_eq!(counts, [73, 7, 211, 11], "update published coverage counts");
+        assert_eq!(
+            counts,
+            [79, 7, 133, 11, 72],
+            "update published coverage counts"
+        );
+    }
+
+    #[test]
+    fn all_keyboard_products_expose_software_controls_independently_of_lighting() {
+        let mut count = 0;
+        for pid in 0..=u16::MAX {
+            let Some(d) = preview_device(pid) else {
+                continue;
+            };
+            let keyboard = d.kind == Kind::Keyboard;
+            assert_eq!(d.software_keyboard(), keyboard, "{}", d.name);
+            assert_eq!(
+                crate::service::valid(&d, &Change::Keyboard(Default::default())),
+                keyboard
+            );
+            count += usize::from(keyboard);
+            assert_eq!(
+                crate::service::valid(&d, &Change::Keys(vec![[0; 3]; 132])),
+                pid == KEYBOARD
+            );
+        }
+        assert_eq!(count, 125);
     }
 
     #[test]
@@ -891,6 +982,144 @@ mod tests {
         assert_eq!(devices.len(), 3);
         assert!(!devices.contains_key("viper receiver"));
         assert!(devices.contains_key("widow receiver"));
+    }
+
+    #[test]
+    fn original_dock_has_single_zone_effects_and_no_firmware_wave() {
+        let l = Lighting::for_pid(MOUSE_DOCK).unwrap();
+        let mut ep = HidEndpoint {
+            pid: MOUSE_DOCK,
+            interface: Some(0),
+            usage_page: 1,
+            usage: 2,
+            feature_len: 91,
+            path: String::new(),
+        };
+        let d = l.device(MOUSE_DOCK, std::slice::from_ref(&ep));
+        assert_eq!(
+            d.effects,
+            [
+                Effect::Static,
+                Effect::Spectrum,
+                Effect::Breathing,
+                Effect::Off
+            ]
+        );
+        assert!(d.brightness && wave::single_zone(&d));
+        assert!(!d.wave_speed());
+        let p = l.change_payload(&Change::Brightness(145)).unwrap();
+        assert_eq!(p[1], 0x3f);
+        assert_eq!(&p[6..11], &[15, 4, 1, 0, 145]);
+        assert!(l.change_payload(&Change::RainbowWave(75)).is_err());
+        ep.interface = Some(3);
+        assert!(!l.device(MOUSE_DOCK, &[ep]).brightness);
+    }
+
+    #[test]
+    fn dock_v2_lighting_uses_only_the_control_collection() {
+        let light = Lighting::for_pid(DOCK_V2).unwrap();
+        let mut ep = HidEndpoint {
+            pid: DOCK_V2,
+            interface: Some(3),
+            feature_len: 91,
+            usage_page: 12,
+            usage: 1,
+            path: String::new(),
+        };
+        let device = light.device(DOCK_V2, std::slice::from_ref(&ep));
+        assert!(device.brightness && device.wave_speed());
+        assert!(!power_supported(&device));
+        assert!(wave::supported(&device));
+        assert_eq!(device.led_count(), 8);
+        for effect in [
+            Effect::Static,
+            Effect::Breathing,
+            Effect::Spectrum,
+            Effect::Wave,
+            Effect::Off,
+        ] {
+            let op = Change::Light(effect, [1, 2, 3]);
+            assert!(crate::service::valid(&device, &op));
+            let report = light.change_payload(&op).unwrap();
+            assert_eq!(report[1], 0xff);
+            assert_eq!(&report[6..10], &[15, 2, 1, 0]);
+        }
+        let (zone, query) = light.brightness_query();
+        assert_eq!(&query[6..11], &[15, 0x84, 1, 15, 0]);
+        assert!(read_brightness_reply(&query, zone).is_ok());
+        assert!(read_brightness_reply(&query, 0).is_err());
+        assert_eq!(
+            &light.change_payload(&Change::Brightness(120)).unwrap()[6..11],
+            &[15, 4, 1, 0, 120]
+        );
+        assert_eq!(&light.wave_payload(40)[8..14], &[1, 0, 4, 2, 40, 0]);
+        assert!(lighting_endpoint(DOCK_V2, &[ep.clone(), ep.clone()]).is_none());
+        ep.feature_len = 64;
+        assert!(lighting_endpoint(DOCK_V2, std::slice::from_ref(&ep)).is_none());
+        ep.feature_len = 91;
+        ep.interface = Some(2);
+        assert!(light.device(DOCK_V2, &[ep]).effects.is_empty());
+    }
+
+    #[test]
+    fn newer_keyboard_routes_reject_ambiguous_or_unrelated_collections() {
+        for pid in [0x02ba, 0x02cf, 0x02e3, 0x02ea] {
+            let ep = HidEndpoint {
+                pid,
+                interface: Some(3),
+                usage_page: 12,
+                usage: 1,
+                feature_len: 91,
+                path: String::new(),
+            };
+            assert!(lighting_endpoint(pid, std::slice::from_ref(&ep)).is_some());
+            let mut other = ep.clone();
+            other.interface = Some(2);
+            other.usage_page = 1;
+            other.usage = 2;
+            assert!(lighting_endpoint(pid, &[ep, other.clone()]).is_none());
+            other.usage = 6;
+            assert!(lighting_endpoint(pid, &[other]).is_none());
+        }
+        let light = Lighting::for_pid(0x02e3).unwrap();
+        assert_eq!(light.effect(Effect::Static, [1, 2, 3])[1], 0x3f);
+        assert_eq!(light.effect(Effect::Off, [0; 3])[1], 0x1f);
+    }
+
+    #[test]
+    fn keyboard_studio_requires_a_matching_lighting_collection() {
+        for pid in 0..=u16::MAX {
+            let Some(light) = Lighting::for_pid(pid).filter(|l| l.kind == Kind::Keyboard) else {
+                continue;
+            };
+            let routes = lighting_catalog::routes(pid);
+            let routes = if routes.is_empty() {
+                &[(2, 1, 2)][..]
+            } else {
+                routes
+            };
+            for &(interface, usage_page, usage) in routes {
+                let mut ep = HidEndpoint {
+                    pid,
+                    interface: Some(interface),
+                    usage_page,
+                    usage,
+                    feature_len: 91,
+                    path: String::new(),
+                };
+                let mut d = light.device(pid, std::slice::from_ref(&ep));
+                wave::add_effects(&mut d);
+                assert!(!d.effects.is_empty(), "{pid:04x}");
+                assert_eq!(d.led_count() > 0, keyboard_matrix(pid), "{pid:04x}");
+                ep.feature_len = 64;
+                let mut missing = light.device(pid, &[ep]);
+                wave::add_effects(&mut missing);
+                assert!(
+                    missing.effects.is_empty() && missing.led_count() == 0,
+                    "{pid:04x}"
+                );
+            }
+        }
     }
 
     #[test]
