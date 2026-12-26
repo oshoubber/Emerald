@@ -135,6 +135,13 @@ impl CreationContext<'_> {
 
 /// Implement this trait to write apps that can be compiled for both web/wasm and desktop/native using [`eframe`](https://github.com/emilk/egui/tree/master/crates/eframe).
 pub trait App {
+    /// Allow the native GL backend to wait for a display transition before
+    /// making the context current, including during synchronous resizes.
+    #[cfg(feature = "glow")]
+    fn defer_gl_until(&self) -> Option<std::time::Instant> {
+        None
+    }
+
     /// Called each time the UI needs repainting, which may be many times per second.
     ///
     /// Put your widgets into a [`egui::SidePanel`], [`egui::TopBottomPanel`], [`egui::CentralPanel`], [`egui::Window`] or [`egui::Area`].

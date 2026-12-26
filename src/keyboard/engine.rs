@@ -10,6 +10,7 @@ struct Held {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Target {
     Output(usize),
+    Turbo(Turbo),
     Wheel(MouseAction),
     Command(bool),
 }
@@ -18,6 +19,7 @@ impl Target {
     fn new(binding: &Assignment, shifted: bool) -> Self {
         match binding {
             Assignment::Key(key) => Self::Output(*key as usize),
+            Assignment::Turbo(turbo) => Self::Turbo(*turbo),
             Assignment::Mouse(action) => action
                 .button()
                 .map_or(Self::Wheel(*action), |key| Self::Output(key as usize)),
@@ -30,6 +32,7 @@ impl Target {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Action {
     Pass,
+    Turbo(Turbo),
     Block,
     Send { up: usize, down: usize },
     Wheel(MouseAction),
@@ -82,6 +85,10 @@ impl Engine {
                     watched[key] = true;
                     if let Target::Output(output) = target {
                         watched[output] = true;
+                    } else if let Target::Turbo(turbo) = target
+                        && let Some(key) = turbo.output.button()
+                    {
+                        watched[key] = true;
                     }
                 }
             }
@@ -126,6 +133,10 @@ impl Engine {
 
     pub fn owned(&self, target: usize) -> bool {
         self.owners[target] != 0
+    }
+
+    pub fn can_pulse(&self, key: usize, gaming: bool, alt: bool) -> bool {
+        !self.owned(key) && !self.owned(self.peer[key]) && !self.blocked(key, gaming, alt)
     }
 
     pub fn target(&self, key: usize) -> usize {
@@ -188,6 +199,7 @@ impl Engine {
             Target::Output(k) if !self.blocked(k, gaming, alt) => k,
             Target::Output(_) => 0,
             Target::Wheel(action) => return Action::Wheel(action),
+            Target::Turbo(turbo) => return Action::Turbo(turbo),
             Target::Command(layer) => {
                 self.held[key].command_layer = Some(layer);
                 return Action::Block;

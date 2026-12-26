@@ -2,7 +2,7 @@
 use super::devices::keyboard_ui::{binding_summary, key_change, key_name};
 use super::*;
 use crate::hardware::mouse_bindings::{self as mouse, Action};
-use crate::keyboard::Assignment;
+use crate::keyboard::{Assignment, Pulse, Turbo};
 mod input;
 mod view;
 pub(crate) use input::{disarm, window_key};
@@ -95,14 +95,35 @@ pub(super) struct Editor {
     category: Category,
     choice: Option<Value>,
     extended: bool,
+    repeat: Repeat,
+    interval: u16,
+    count: u16,
+    show_turbo: bool,
     listening: bool,
     error: Option<&'static str>,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Repeat {
+    Standard,
+    Held,
+    Fixed,
 }
 impl Editor {
     #[cfg(feature = "visual-fixtures")]
     pub(super) fn preview(&mut self) {
         if !self.mouse() {
             self.pick(5);
+            if std::env::args().any(|a| a == "--turbo-fixture") {
+                self.select(Mouse);
+                self.choice = Some(Value::Key(Some(Assignment::Mouse(
+                    crate::keyboard::MouseAction::Left,
+                ))));
+                self.repeat = Repeat::Fixed;
+            } else if std::env::args().any(|a| a == "--held-fixture") {
+                self.listening = false;
+                self.show_turbo = true;
+                self.repeat = Repeat::Held;
+            }
             return;
         }
         self.pick(224);
@@ -117,25 +138,82 @@ impl Editor {
         }
     }
     fn new(device: String, target: Target) -> Self {
-        Self {
+        let mut editor = Self {
             device,
             target,
             category: Keyboard,
             choice: None,
             extended: false,
+            repeat: Repeat::Standard,
+            interval: 100,
+            count: 5,
+            show_turbo: false,
             listening: true,
             error: None,
+        };
+        if let Target::Key {
+            current: Some(binding),
+            ..
+        } = &editor.target
+        {
+            let output = match binding {
+                Assignment::Turbo(t) => {
+                    editor.interval = t.interval_ms;
+                    editor.repeat = if let Some(count) = t.count {
+                        editor.count = count;
+                        Repeat::Fixed
+                    } else {
+                        Repeat::Held
+                    };
+                    editor.show_turbo = matches!(t.output, Pulse::Key(_));
+                    Some(t.output)
+                }
+                other => Pulse::from_binding(other),
+            };
+            if let Some(pulse) = output {
+                if matches!(pulse, Pulse::Mouse(_)) {
+                    editor.category = Mouse;
+                }
+                editor.listening = false;
+                editor.choice = Some(Value::Key(Some(pulse.binding())));
+            }
+        }
+        editor
+    }
+    fn proposed(&self, binding: &Assignment) -> Assignment {
+        if self.repeat != Repeat::Standard
+            && matches!(self.category, Mouse | Keyboard)
+            && let Some(output) = Pulse::from_binding(binding)
+        {
+            Assignment::Turbo(Turbo {
+                output,
+                interval_ms: self.interval,
+                count: (self.repeat == Repeat::Fixed).then_some(self.count),
+            })
+        } else {
+            binding.clone()
         }
     }
     fn mouse(&self) -> bool {
         matches!(self.target, Target::Mouse(_))
+    }
+    fn modal_label(binding: &Assignment) -> String {
+        if let Assignment::Turbo(t) = binding {
+            let target = binding_summary(&t.output.binding());
+            let mode = t
+                .count
+                .map_or_else(|| "Held".to_owned(), |n| format!("{n}×"));
+            format!("{target} · {mode} · {} ms", t.interval_ms)
+        } else {
+            binding_summary(binding)
+        }
     }
     fn current(&self) -> String {
         match &self.target {
             Target::Mouse(edit) => edit.action.label(),
             Target::Key {
                 current: Some(k), ..
-            } => binding_summary(k),
+            } => Self::modal_label(k),
             Target::Key { shifted: true, .. } => "Use Standard".into(),
             Target::Key { source, .. } => key_name(*source),
         }
@@ -164,12 +242,14 @@ impl Editor {
                 *source,
                 *shifted,
                 current.as_ref(),
-                output.clone(),
+                output.as_ref().map(|v| self.proposed(v)),
             ),
             _ => None,
         }
     }
     fn select(&mut self, category: Category) {
+        self.repeat = Repeat::Standard;
+        self.show_turbo = false;
         self.category = category;
         self.choice = None;
         self.error = None;
@@ -438,6 +518,52 @@ mod tests {
         assert_eq!(value.buttons.get(3, true), draft.live.buttons.get(3, true));
         assert!(editor.change(&draft).is_none());
     }
+    #[test]
+    fn reopen_turbo_binding_and_return_to_standard_without_losing_the_click() {
+        let click = crate::keyboard::MouseAction::Left;
+        let mut draft = Draft::default();
+        let mut editor = Editor::new(
+            "kb".into(),
+            Target::Key {
+                source: 86,
+                shifted: false,
+                current: None,
+            },
+        );
+        editor.select(Mouse);
+        editor.choice = Some(Value::Key(Some(Assignment::Mouse(click))));
+        editor.repeat = Repeat::Fixed;
+        editor.interval = 80;
+        editor.count = 8;
+        draft.edit(editor.change(&draft).unwrap());
+        let current = draft.value().keyboard.standard[&86].clone();
+        assert_eq!(
+            current,
+            Assignment::Turbo(Turbo {
+                output: Pulse::Mouse(click),
+                count: Some(8),
+                interval_ms: 80
+            })
+        );
+        let mut edit = Editor::new(
+            "kb".into(),
+            Target::Key {
+                source: 86,
+                shifted: false,
+                current: Some(current),
+            },
+        );
+        assert_eq!(edit.category, Mouse);
+        assert_eq!((edit.count, edit.interval), (8, 80));
+        assert!(edit.change(&draft).is_none());
+        edit.repeat = Repeat::Standard;
+        draft.edit(edit.change(&draft).unwrap());
+        assert_eq!(
+            draft.value().keyboard.standard[&86],
+            Assignment::Mouse(click)
+        );
+    }
+
     #[test]
     fn keyboard_edit_preserves_other_rules_and_rejects_stale_selection() {
         let mut draft = Draft::default();

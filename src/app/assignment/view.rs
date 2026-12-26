@@ -163,7 +163,11 @@ impl Editor {
             u.interact(rect, u.id().with("old label"), Sense::hover())
                 .on_hover_text(current);
         }
-        if let Some(choice) = &self.choice {
+        if let Some(choice) = &self.choice
+            && !matches!((&self.target, choice),
+                (Target::Key { current: Some(original), .. }, Value::Key(Some(binding)))
+                if self.proposed(binding) == *original)
+        {
             x = rect.right() + 22. * s;
             glyph(p, pos2(x, y), 0xe72a, 15. * s, MUTED);
             let next = match choice {
@@ -183,6 +187,7 @@ impl Editor {
                         key_name(source)
                     }
                 }
+                Value::Key(Some(v)) => Self::modal_label(&self.proposed(v)),
                 _ => choice.label(),
             };
             x += 21. * s;
@@ -339,6 +344,42 @@ impl Editor {
         let p = u.painter();
         self.record_field(u, at(r.left(), r.top(), r.width(), 124. * s), s);
         let mid = r.top() + 161. * s;
+        let eligible =
+            matches!(&self.choice, Some(Value::Key(Some(v))) if Pulse::from_binding(v).is_some());
+        if !eligible {
+            self.show_turbo = false;
+            self.repeat = Repeat::Standard;
+        }
+        if eligible {
+            let offset = if self.show_turbo { 116. } else { 282. };
+            let rect = at(r.right() - offset * s, mid - 18. * s, 116. * s, 36. * s);
+            let name = if self.show_turbo {
+                "Back to keys"
+            } else if self.repeat == Repeat::Standard {
+                "Turbo"
+            } else {
+                "Turbo on"
+            };
+            if face(
+                u,
+                rect,
+                "turbo settings",
+                name,
+                self.show_turbo || self.repeat != Repeat::Standard,
+                18. * s,
+            )
+            .clicked()
+            {
+                self.show_turbo = !self.show_turbo;
+                self.listening = false;
+            }
+            center(p, rect.center(), name, 14. * s, MINT);
+        }
+        if self.show_turbo {
+            title(p, r.left(), mid, "Key repeat", 17. * s, WHITE);
+            self.turbo_controls(u, r.translate(vec2(0., -28. * s)), s);
+            return;
+        }
         title(p, r.left(), mid, "Choose keys", 17. * s, WHITE);
         let switch = at(r.right() - 154. * s, mid - 18. * s, 154. * s, 36. * s);
         p.rect_filled(switch, 18. * s, C::from_black_alpha(72));
@@ -432,6 +473,113 @@ impl Editor {
             }
         }
     }
+    fn turbo_controls(&mut self, u: &Ui, r: Rect, s: f32) {
+        let p = u.painter();
+        let top = r.bottom() - 160. * s;
+        p.hline(
+            r.x_range(),
+            top,
+            Stroke::new(1_f32, WHITE.gamma_multiply(0.12)),
+        );
+        title(p, r.left(), top + 42. * s, "Turbo", 18. * s, WHITE);
+        let switch = at(r.right() - 412. * s, top + 20. * s, 412. * s, 44. * s);
+        p.rect_filled(switch, 22. * s, C::from_black_alpha(72));
+        border(p, switch, 22. * s, WHITE.gamma_multiply(0.15));
+        let modes = [
+            (Repeat::Standard, "Standard"),
+            (Repeat::Held, "While held"),
+            (Repeat::Fixed, "Fixed count"),
+        ];
+        for (i, (mode, text)) in modes.into_iter().enumerate() {
+            let rect = at(
+                switch.left() + (4. + i as f32 * 135.) * s,
+                switch.top() + 4. * s,
+                134. * s,
+                36. * s,
+            );
+            let (resp, hover, press) = hit(u, rect, ("turbo mode", i), text);
+            if resp.clicked() {
+                self.repeat = mode;
+            }
+            let t = anim(u, resp.id.with("active"), self.repeat == mode);
+            p.rect_filled(
+                rect.shrink(press),
+                18. * s,
+                MINT.gamma_multiply(0.16 * t + 0.07 * hover),
+            );
+            border(
+                p,
+                rect,
+                18. * s,
+                if resp.has_focus() {
+                    ICE
+                } else {
+                    MINT.gamma_multiply(0.53 * t)
+                },
+            );
+            center(p, rect.center(), text, 15. * s, mix(MUTED, WHITE, t));
+        }
+
+        if self.repeat == Repeat::Standard {
+            let hint = "Choose While held to repeat until release, or Fixed count for a set number per press.";
+            label(p, r.left(), top + 101. * s, hint, 15. * s, MUTED);
+            return;
+        }
+        let y = top + 96. * s;
+        let width = (r.width() - 48. * s) * 0.5;
+        let x = r.right() - width;
+        let bar = |left| at(left, y + 13. * s, width, 36. * s);
+        title(p, r.left(), y, "Interval", 15. * s, WHITE);
+        scaled_slider(
+            u,
+            bar(r.left()),
+            "turbo interval",
+            &mut self.interval,
+            Turbo::INTERVAL,
+            5,
+            Some(150),
+        );
+        let rate = 1000. / self.interval as f32;
+        let unit = match self.choice {
+            Some(Value::Key(Some(Assignment::Mouse(
+                crate::keyboard::MouseAction::Left
+                | crate::keyboard::MouseAction::Right
+                | crate::keyboard::MouseAction::Middle,
+            )))) => "clicks",
+            Some(Value::Key(Some(Assignment::Key(_)))) => "taps",
+            _ => "actions",
+        };
+        let rate = format!("{rate:.1}");
+        let speed = format!(
+            "{} ms  ·  {} {unit}/s",
+            self.interval,
+            rate.trim_end_matches(".0")
+        );
+        right(p, r.left() + width, y, &speed, 15. * s, ICE);
+        if self.repeat == Repeat::Fixed {
+            title(p, x, y, "Count per press", 15. * s, WHITE);
+            scaled_slider(
+                u,
+                bar(x),
+                "turbo count",
+                &mut self.count,
+                Turbo::COUNT,
+                1,
+                Some(15),
+            );
+            right(p, r.right(), y, &format!("{}×", self.count), 15. * s, ICE);
+        } else {
+            title(p, x, y, "Repeat while held", 15. * s, WHITE);
+            label(
+                p,
+                x,
+                y + 31. * s,
+                "Release the key to stop.",
+                15. * s,
+                MUTED,
+            );
+        }
+    }
     pub(super) fn options_view(&mut self, u: &mut Ui, r: Rect, s: f32, app: &App, draft: &Draft) {
         let cat = self.category;
         let title_text = match cat {
@@ -462,7 +610,10 @@ impl Editor {
             Lighting if list.is_empty() => "No effects available on this device.",
             _ => "",
         };
-        let reserve = if help.is_empty() && !matches!(cat, Sensitivity | Lighting) {
+        let turbo = cat == Mouse && !self.mouse();
+        let reserve = if turbo {
+            176. * s
+        } else if help.is_empty() && !matches!(cat, Sensitivity | Lighting) {
             0.
         } else {
             58. * s
@@ -479,18 +630,19 @@ impl Editor {
             *counts.entry(name).or_insert(0) += 1;
         }
         ScrollArea::vertical().id_salt(cat).show(&mut child, |u| {
-            let width = (u.available_width() - 20. * s) * 0.5;
+            let columns = if turbo { 3 } else { 2 };
+            let width = (u.available_width() - (columns as f32 * 10.) * s) / columns as f32;
             let (rect, _) = u.allocate_exact_size(
                 vec2(
-                    2. * width + 10. * s,
-                    60. * s * list.len().div_ceil(2) as f32,
+                    columns as f32 * (width + 10. * s) - 10. * s,
+                    60. * s * list.len().div_ceil(columns) as f32,
                 ),
                 Sense::hover(),
             );
             for (i, (name, v)) in list.iter().enumerate() {
                 let row = at(
-                    rect.left() + (i % 2) as f32 * (width + 10. * s),
-                    rect.top() + (i / 2) as f32 * 60. * s,
+                    rect.left() + (i % columns) as f32 * (width + 10. * s),
+                    rect.top() + (i / columns) as f32 * 60. * s,
                     width,
                     50. * s,
                 );
@@ -538,6 +690,9 @@ impl Editor {
                 }
             }
         });
+        if turbo {
+            self.turbo_controls(u, r, s);
+        }
         let y = r.bottom() - 22. * s;
         if !help.is_empty() {
             label(u.painter(), r.left(), y, help, 14. * s, MUTED);

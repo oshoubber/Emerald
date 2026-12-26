@@ -2,6 +2,140 @@ use super::engine::{Action, Engine};
 use super::*;
 use Action::{Block, Pass, Stop};
 
+fn turbo(count: Option<u16>) -> Turbo {
+    Turbo {
+        output: Pulse::Mouse(MouseAction::Left),
+        interval_ms: 100,
+        count,
+    }
+}
+
+#[test]
+fn turbo_press_ignores_auto_repeat_and_preserves_the_initial_layer() {
+    let cfg = Config {
+        remaps_enabled: true,
+        standard: [(VK_V, Assignment::Turbo(turbo(None)))].into(),
+        hypershift: [(VK_V, Assignment::Turbo(turbo(Some(5))))].into(),
+        ..Default::default()
+    };
+    let mut e = Engine::new(&cfg);
+    run(
+        &mut e,
+        &[
+            (VK_V, true, Action::Turbo(turbo(None))),
+            (cfg.layer_key, true, Block),
+            (VK_V, true, Block),
+            (VK_V, false, Block),
+            (VK_V, true, Action::Turbo(turbo(Some(5)))),
+            (cfg.layer_key, false, Block),
+            (VK_V, true, Block),
+            (VK_V, false, Block),
+        ],
+    );
+    assert!(!e.release_due.iter().any(|&v| v));
+}
+
+#[test]
+fn turbo_releases_held_sources_and_completes_a_fixed_burst_after_release() {
+    use std::time::{Duration, Instant};
+    let mut runs = turbo::Repeats::new();
+    let start = Instant::now();
+    let time = |ms| start + Duration::from_millis(ms);
+    let mut clicks = 0;
+    let mut click = |pulse| {
+        assert_eq!(pulse, Pulse::Mouse(MouseAction::Left));
+        clicks += 1;
+        true
+    };
+    runs.start(86, 1, turbo(None), start);
+    runs.tick(start, 1, &mut click);
+    assert_eq!(runs.wait_ms(time(10)), 90);
+    runs.tick(time(99), 1, |_| unreachable!());
+    runs.tick(time(100), 1, &mut click);
+    runs.release(86);
+    assert_eq!(runs.wait_ms(time(101)), u32::MAX);
+    runs.start(86, 1, turbo(Some(3)), time(201));
+    runs.tick(time(201), 1, &mut click);
+    runs.release(86);
+    runs.tick(time(301), 1, &mut click);
+    runs.tick(time(401), 1, &mut click);
+    assert_eq!(clicks, 5);
+    assert_eq!(runs.wait_ms(time(402)), u32::MAX);
+}
+
+#[test]
+fn turbo_never_catches_up_or_continues_in_another_window() {
+    use std::time::{Duration, Instant};
+    let mut runs = turbo::Repeats::new();
+    let now = Instant::now();
+    runs.start(86, 1, turbo(None), now);
+    runs.tick(now + Duration::from_millis(375), 1, |_| true);
+    assert_eq!(runs.wait_ms(now + Duration::from_millis(375)), 100);
+    runs.tick(now + Duration::from_millis(475), 2, |_| unreachable!());
+    assert_eq!(runs.wait_ms(now), u32::MAX);
+    runs.start(86, 1, turbo(Some(20)), now);
+    runs.tick(now + Duration::from_secs(30), 1, |_| unreachable!());
+    assert_eq!(runs.wait_ms(now), u32::MAX);
+    runs.start(86, 1, turbo(None), now);
+    runs.clear();
+    runs.tick(now, 1, |_| unreachable!());
+}
+
+#[test]
+fn turbo_does_not_interrupt_held_buttons_or_bypass_gaming_mode() {
+    let cfg = Config {
+        remaps_enabled: true,
+        standard: [
+            (VK_V, Assignment::Turbo(turbo(None))),
+            (VK_Z, Assignment::Mouse(MouseAction::Left)),
+        ]
+        .into(),
+        snap_enabled: true,
+        block_alt_tab: true,
+        ..Default::default()
+    };
+    let mut e = Engine::new(&cfg);
+    step(&mut e, VK_Z, true, false);
+    assert!(!e.can_pulse(VK_LBUTTON as usize, false, false));
+    step(&mut e, VK_Z, false, false);
+    assert!(e.can_pulse(VK_LBUTTON as usize, false, false));
+    step(&mut e, VK_D, true, false);
+    assert!(!e.can_pulse(VK_A as usize, false, false));
+    assert!(!e.can_pulse(VK_TAB as usize, true, true));
+    assert!(e.can_pulse(VK_TAB as usize, true, false));
+}
+
+#[test]
+fn turbo_roundtrips_and_rejects_unsafe_or_invalid_settings() {
+    let mut cfg = Config {
+        remaps_enabled: true,
+        standard: [
+            (VK_V, Assignment::Turbo(turbo(Some(5)))),
+            (VK_Q, Assignment::Key(VK_B)),
+        ]
+        .into(),
+        ..Default::default()
+    };
+    cfg.validate().unwrap();
+    let json = serde_json::to_string(&cfg).unwrap();
+    assert_eq!(serde_json::from_str::<Config>(&json).unwrap(), cfg);
+    for bad in [
+        turbo(Some(0)),
+        turbo(Some(101)),
+        Turbo {
+            output: Pulse::Key(VK_LCONTROL),
+            ..turbo(None)
+        },
+        Turbo {
+            interval_ms: 0,
+            ..turbo(None)
+        },
+    ] {
+        cfg.standard.insert(VK_V, Assignment::Turbo(bad));
+        assert!(cfg.validate().is_err());
+    }
+}
+
 fn send(up: u16, down: u16) -> Action {
     Action::Send {
         up: up as usize,
@@ -245,7 +379,7 @@ fn snap_sequences_match_last_held_key_and_have_balanced_releases() {
             Pass => (key, 0),
             Action::Send { up, down } => (up as u16, down as u16),
             Block => (0, 0),
-            Stop | Action::Wheel(_) | Action::Command { .. } => unreachable!(),
+            Stop | Action::Turbo(_) | Action::Wheel(_) | Action::Command { .. } => unreachable!(),
         };
         if up != 0 {
             assert_eq!(output.take(), Some(up));

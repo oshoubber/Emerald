@@ -129,6 +129,10 @@ These are Emerald implementations with their own animation timings. Apart from k
 
 In Customize, select a key on the US ANSI diagram or find it by name. Choose a keyboard key, mouse button or scroll direction, saved macro, saved profile or keyboard lighting effect. You can also disable the key. Choose a hold key for Hypershift (initially Caps Lock) to access a second layer. Fn, Pause and Num Lock are unavailable as software triggers.
 
+To repeat a click, select **V → Mouse → Left click**. Under **Turbo**, choose **While held** to stop on release or **Fixed count** for 2–100 clicks per press. The interval sets the time between clicks, from 20 to 1,000 ms. Choose **Assign**, then **Apply changes**. For keyboard output, select the destination key first and open **Turbo** beside the key layout selector. **Standard** restores normal behavior.
+
+A new press restarts an unfinished burst. Emerald cancels repeats if the target window changes, the computer sleeps or keyboard controls stop.
+
 Assignments and Snap Tap pairs are saved locally. The **Snap Tap** switch takes effect immediately and keeps its editable pairs. Automatic setup restoration leaves system-wide keyboard controls off at launch. Enable them in Customize or explicitly apply a profile with those controls enabled. Ctrl + Shift + Esc stops them.
 
 These are Windows software rules. They affect every keyboard while the Elite is connected and Emerald is running, including in the tray. Disconnect detection can take two seconds. Raw input games and elevated apps can bypass these controls. The mouse and keyboard use independent Hypershift layers. The game-only option applies to Gaming Mode. Choose a game's executable to include windowed games and exclude other full-screen apps. An empty game list uses Windows full-screen detection. Snap Tap gives the most recently pressed key in a pair priority and resumes the other if still held. Check your game’s rules before using it.

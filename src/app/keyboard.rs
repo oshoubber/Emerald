@@ -274,7 +274,15 @@ impl App {
             editor.label(RichText::new(hint).size(key_size).color(ORANGE));
         } else {
             let current = edit.layer.assignments(&cfg).get(&edit.selected);
+            let turbo_note;
             let note = match current {
+                Some(Assignment::Turbo(t)) => {
+                    turbo_note = match t.count {
+                        Some(n) => format!("{n} times per press · {} ms apart", t.interval_ms),
+                        None => format!("Repeat every {} ms while held.", t.interval_ms),
+                    };
+                    &turbo_note
+                }
                 Some(Assignment::Profile(_)) => {
                     "Release to apply saved settings to connected devices."
                 }

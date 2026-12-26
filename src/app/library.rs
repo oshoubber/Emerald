@@ -205,7 +205,7 @@ impl App {
                         ));
                     }
                 }
-                Assignment::Key(_) | Assignment::Mouse(_) => (),
+                Assignment::Key(_) | Assignment::Mouse(_) | Assignment::Turbo(_) => (),
             }
         }
     }

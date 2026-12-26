@@ -320,8 +320,21 @@ pub fn start(ctx: egui::Context, prefs: &crate::storage::Prefs) -> (Sender<Job>,
                                 d.key.clone(),
                             )
                         });
-                        streams.retain(|k, c| c.active() && (c.keyboard || attached(k, &devices)));
-                        power.inventory(&devices, |key, state| emit(Event::Power(key, state)));
+                        streams.retain(|k, c| {
+                            c.active()
+                                && (c.keyboard || attached(k, &devices) || c.waiting_for_usb())
+                        });
+                        // USB can enumerate in stages after wake. Don't depend
+                        // on a second device-change notification from Windows.
+                        if streams
+                            .iter()
+                            .any(|(k, c)| !attached(k, &devices) && c.waiting_for_usb())
+                        {
+                            inventory_due = Some(Instant::now() + Duration::from_secs(1));
+                        }
+                        power.inventory(&devices, &streams, |key, state| {
+                            emit(Event::Power(key, state))
+                        });
                         emit(Event::Devices(devices.clone()));
                         if matches!(job, Job::DiscoverSetup) {
                             known = devices;

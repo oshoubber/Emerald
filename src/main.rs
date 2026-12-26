@@ -18,6 +18,11 @@ fn window_icon() -> egui::IconData {
 }
 mod updater;
 fn main() -> eframe::Result {
+    use windows::resume;
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(resume::CHECK)) {
+        resume::check();
+        return Ok(());
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--install-update")) {
         let result = updater::handoff::helper(&std::env::args().collect::<Vec<_>>());
         std::process::exit(i32::from(result.is_err()));
@@ -59,10 +64,26 @@ fn main() -> eframe::Result {
     let instance = if snapshot {
         None
     } else {
-        match windows::tray::Instance::claim(start_hidden)
+        let recovery = std::env::args().nth(1).as_deref() == Some(resume::RECOVERED);
+        match windows::tray::Instance::claim(start_hidden || recovery)
             .map_err(|error| eframe::Error::AppCreation(error.into()))?
         {
-            Some(instance) => Some(instance),
+            Some(instance) => {
+                resume::record(if recovery {
+                    "restart after wake"
+                } else {
+                    "start"
+                });
+                let previous = std::panic::take_hook();
+                std::panic::set_hook(Box::new(move |info| {
+                    if let Some(loc) = info.location() {
+                        let file = loc.file().rsplit(['/', '\\']).next().unwrap_or("unknown");
+                        resume::record(&format!("panic {file}:{}", loc.line()));
+                    }
+                    previous(info);
+                }));
+                Some(instance)
+            }
             None => return Ok(()),
         }
     };
@@ -107,6 +128,14 @@ fn main() -> eframe::Result {
             Ok(Box::new(app::App::new(cc)))
         }),
     );
+    if tray.is_some() {
+        if result.is_err() {
+            resume::record("window or renderer error");
+            drop(tray);
+            std::process::exit(resume::RENDER_ERROR);
+        }
+        resume::record("normal exit");
+    }
     drop(tray);
     result
 }

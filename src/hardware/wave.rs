@@ -98,7 +98,8 @@ impl Stream {
         });
         let restore = restore_packet(d.pid, &light, reply.as_deref().unwrap_or_default());
         Ok(Self(Transport::Matrix(Matrix {
-            reconnect: (d.pid == KEYBOARD).then(|| (endpoint.clone(), handle.usb_serial())),
+            reconnect: matches!(d.pid, KEYBOARD | BASE_STATION)
+                .then(|| (endpoint.clone(), handle.usb_serial())),
             resync: false,
             handle,
             light,
@@ -145,14 +146,15 @@ impl Stream {
         }
     }
 
-    pub fn reopen_keyboard(&mut self) -> Result<(), String> {
-        let Transport::Matrix(m) = &mut self.0 else {
-            return Err("Unavailable keyboard stream".into());
+    pub fn reopen(&mut self) -> Result<(), String> {
+        let m = match &mut self.0 {
+            Transport::Matrix(m) => m,
+            Transport::Mouse(mouse) => return mouse.reopen_dock(),
         };
-        let (ep, serial) = m.reconnect.as_ref().ok_or("Unavailable keyboard stream")?;
+        let (ep, serial) = m.reconnect.as_ref().ok_or("Unavailable lighting stream")?;
         let handle = HidHandle::open(ep)?;
         if serial.is_some() && handle.usb_serial() != *serial {
-            return Err("Keyboard identity changed".into());
+            return Err("Lighting device identity changed".into());
         }
         m.handle = handle;
         m.resync = true;

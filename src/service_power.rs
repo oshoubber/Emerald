@@ -42,9 +42,15 @@ impl Power {
         self.restore_retry.clear();
     }
 
-    pub fn inventory(&mut self, devices: &[Device], mut emit: impl FnMut(String, Status)) {
+    pub fn inventory(
+        &mut self,
+        devices: &[Device],
+        streams: &Streams,
+        mut emit: impl FnMut(String, Status),
+    ) {
         self.blanks.retain(|key, _| {
-            let present = attached(key, devices);
+            let present =
+                attached(key, devices) || streams.get(key).is_some_and(|s| s.waiting_for_usb());
             if !present {
                 emit(key.clone(), Status::On);
             }

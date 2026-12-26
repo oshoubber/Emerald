@@ -76,6 +76,10 @@ impl App {
     }
 }
 impl eframe::App for App {
+    fn defer_gl_until(&self) -> Option<std::time::Instant> {
+        crate::windows::resume::render_deadline()
+    }
+
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
         // The window is already cleared before painting. Reuse that black
         // base rather than filling the whole panel again.

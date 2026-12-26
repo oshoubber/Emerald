@@ -205,7 +205,11 @@ impl App {
                 assignment::Target::Mouse(edit)
             } else {
                 assignment::Target::Key {
-                    source: 65,
+                    source: if std::env::args().any(|a| a == "--turbo-fixture") {
+                        86
+                    } else {
+                        65
+                    },
                     shifted: false,
                     current: None,
                 }

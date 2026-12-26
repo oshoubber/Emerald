@@ -2,6 +2,8 @@
 //! ID: the Elite's presence gates these rules, which affect the entire desktop.
 mod engine;
 mod runtime;
+mod turbo;
+pub use turbo::{Pulse, Turbo};
 #[cfg(test)]
 mod tests;
 pub(crate) mod usage;
@@ -54,6 +56,7 @@ impl MouseAction {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Assignment {
     Mouse(MouseAction),
+    Turbo(Turbo),
     Macro(String),
     Profile(String),
     Effect(crate::model::Effect, [u8; 3]),
@@ -67,6 +70,7 @@ impl Assignment {
     fn valid(&self) -> bool {
         match self {
             Self::Key(key) => *key == 0 || supported_key(*key),
+            Self::Turbo(turbo) => turbo.valid(),
             Self::Macro(name) | Self::Profile(name) => !name.trim().is_empty(),
             _ => true,
         }

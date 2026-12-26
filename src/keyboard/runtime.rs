@@ -376,6 +376,8 @@ fn elite_present() -> bool {
 }
 
 struct Session {
+    repeats: turbo::Repeats,
+    power_epoch: usize,
     cancelled: Arc<AtomicBool>,
     shared: Arc<Shared>,
     engine: Engine,
@@ -557,6 +559,45 @@ pub(crate) fn source_key(vk: u16, extended: bool, scan: u32) -> u16 {
 }
 
 impl Session {
+    fn tick(&mut self) -> u32 {
+        let now = Instant::now();
+        let timeout = self.repeats.wait_ms(now);
+        if timeout != 0 {
+            return timeout;
+        }
+        let epoch = crate::windows::resume::power_epoch();
+        if self.shared.stop.load(Relaxed)
+            || self.shared.state.load(Relaxed) != ACTIVE
+            || epoch != self.power_epoch
+        {
+            self.repeats.clear();
+            return u32::MAX;
+        }
+        let window = unsafe { GetForegroundWindow() } as usize;
+        let gaming = self.shared.gaming.load(Relaxed);
+        let mut failed = false;
+        self.repeats.tick(now, window, |pulse| {
+            if failed || self.shared.stop.load(Relaxed) {
+                return false;
+            }
+            if let Some(key) = pulse.button() {
+                let alt = unsafe { GetAsyncKeyState(VK_MENU.into()) < 0 };
+                // Never release another assignment's held output or a physical drag.
+                if !self.engine.can_pulse(key, gaming, alt)
+                    || unsafe { GetAsyncKeyState(vk(key).into()) < 0 }
+                {
+                    return false;
+                }
+            }
+            failed = !send_pulse(&mut self.engine, &self.codes, pulse, send);
+            !failed
+        });
+        if failed {
+            self.stop(SEND_FAILED);
+        }
+        self.repeats.wait_ms(Instant::now())
+    }
+
     fn stop(&self, reason: u8) -> bool {
         self.cancelled.store(true, Relaxed);
         self.shared.state.store(reason, Relaxed);
@@ -580,6 +621,9 @@ impl Session {
             }
         }
         let key = key as usize;
+        if !down {
+            self.repeats.release(key);
+        }
         let code = Code {
             vk: event.vkCode as u16,
             scan: (event.scanCode as u16 & 0xff) | if extended { 0xe000 } else { 0 },
@@ -600,6 +644,21 @@ impl Session {
             Action::Pass => false,
             Action::Block => true,
             Action::Stop => self.stop(EMERGENCY),
+            Action::Turbo(turbo) => {
+                let epoch = crate::windows::resume::power_epoch();
+                if epoch != self.power_epoch {
+                    self.repeats.clear();
+                    self.power_epoch = epoch;
+                }
+                self.repeats.start(
+                    key,
+                    unsafe { GetForegroundWindow() } as usize,
+                    turbo,
+                    Instant::now(),
+                );
+                self.tick();
+                true
+            }
             Action::Command { source, shifted } => {
                 // Never wait for the UI or run a macro on the hook thread.
                 let queued = self.shared.requests.try_send(Request {
@@ -632,6 +691,25 @@ impl Session {
                 true
             }
         }
+    }
+}
+
+fn send_pulse(
+    engine: &mut Engine,
+    codes: &Codes,
+    pulse: Pulse,
+    inject: impl FnOnce(&[INPUT]) -> usize,
+) -> bool {
+    if let Some(key) = pulse.button() {
+        let code = codes.code(key);
+        let sent = inject(&[input(code, false), input(code, true)]);
+        // A partial batch accepted only the press. Session teardown owes an up.
+        engine.release_due[key] = sent == 1;
+        sent == 2
+    } else if let Pulse::Mouse(wheel) = pulse {
+        inject(&[wheel_input(wheel)]) == 1
+    } else {
+        false
     }
 }
 
@@ -695,6 +773,8 @@ fn listen(engine: Engine, shared: Arc<Shared>) {
     }
     CURRENT.with(|cell| {
         *cell.borrow_mut() = Some(Session {
+            repeats: turbo::Repeats::new(),
+            power_epoch: crate::windows::resume::power_epoch(),
             cancelled: Arc::new(AtomicBool::new(false)),
             shared: shared.clone(),
             engine,
@@ -707,7 +787,7 @@ fn listen(engine: Engine, shared: Arc<Shared>) {
     });
     shared.state.store(RELEASE, Relaxed);
     loop {
-        let mut timeout = u32::MAX;
+        let mut timeout = CURRENT.with(|c| c.borrow_mut().as_mut().map_or(u32::MAX, Session::tick));
         if shared.state.load(Relaxed) == RELEASE {
             // Cover the gap between the initial probe and hook installation.
             if CURRENT.with(|c| c.borrow().as_ref().is_some_and(|s| keys_held(&s.engine))) {
@@ -823,6 +903,41 @@ mod tests {
         assert!(gaming_active(&config, 0, || true));
         config.gaming = GamingMode::Off;
         assert!(!gaming_active(&config, QUNS_BUSY, || unreachable!()));
+    }
+
+    #[test]
+    fn turbo_click_is_an_atomic_pair_and_partial_input_is_released_on_teardown() {
+        let codes = Codes {
+            mapped: std::array::from_fn(|key| Code {
+                vk: vk(key),
+                scan: 0,
+            }),
+            native: [None; COUNT],
+        };
+        let mut e = Engine::new(&Config::default());
+        let left = Pulse::Mouse(MouseAction::Left);
+        assert!(send_pulse(&mut e, &codes, left, |batch| {
+            assert_eq!(batch.len(), 2);
+            assert_eq!(
+                unsafe { batch[0].Anonymous.mi.dwFlags },
+                MOUSEEVENTF_LEFTDOWN
+            );
+            assert_eq!(unsafe { batch[1].Anonymous.mi.dwFlags }, MOUSEEVENTF_LEFTUP);
+            2
+        }));
+        assert!(!e.release_due[VK_LBUTTON as usize]);
+        assert!(!send_pulse(&mut e, &codes, left, |_| 1));
+        assert!(e.release_due[VK_LBUTTON as usize]);
+        assert!(send_pulse(
+            &mut e,
+            &codes,
+            Pulse::Mouse(MouseAction::ScrollUp),
+            |batch| batch.len()
+        ));
+        assert!(send_pulse(&mut e, &codes, Pulse::Key(VK_Z), |batch| {
+            assert_eq!(unsafe { batch[1].Anonymous.ki.dwFlags }, KEYEVENTF_KEYUP);
+            batch.len()
+        }));
     }
 
     #[test]

@@ -36,12 +36,12 @@ use windows_sys::{
                 DestroyWindow, ENDSESSION_CLOSEAPP, ENDSESSION_LOGOFF, FindWindowW, GetCursorPos,
                 GetSystemMetrics, GetWindowThreadProcessId, HICON, IDI_APPLICATION, IMAGE_ICON,
                 IsIconic, LR_SHARED, LoadIconW, LoadImageW, MF_GRAYED, MF_STRING,
-                PBT_APMRESUMEAUTOMATIC, PBT_POWERSETTINGCHANGE, PostMessageW, RegisterClassW,
-                RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SW_HIDE, SW_RESTORE, SW_SHOW,
-                SW_SHOWMINNOACTIVE, SetForegroundWindow, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD,
-                TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DEVICECHANGE,
-                WM_ENDSESSION, WM_LBUTTONUP, WM_NULL, WM_POWERBROADCAST, WNDCLASSW,
-                WS_EX_TOOLWINDOW, WS_POPUP,
+                PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, PBT_POWERSETTINGCHANGE, PostMessageW,
+                RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SW_HIDE,
+                SW_RESTORE, SW_SHOW, SW_SHOWMINNOACTIVE, SetForegroundWindow, ShowWindow,
+                TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CLOSE,
+                WM_CONTEXTMENU, WM_DEVICECHANGE, WM_ENDSESSION, WM_LBUTTONUP, WM_NULL,
+                WM_POWERBROADCAST, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
             },
         },
     },
@@ -499,11 +499,34 @@ unsafe extern "system" fn window_proc(
                 }
                 return 1;
             }
-            WM_POWERBROADCAST if wparam == PBT_APMRESUMEAUTOMATIC as usize => {
+            WM_POWERBROADCAST if wparam == PBT_APMSUSPEND as usize && !state.ending_session => {
+                super::resume::suspend(background());
+                return 1;
+            }
+            WM_POWERBROADCAST
+                if wparam == PBT_APMRESUMEAUTOMATIC as usize && !state.ending_session =>
+            {
+                super::resume::wake();
                 send(Job::InventoryChanged);
+                // A hidden window can miss a repaint while Explorer rebuilds.
+                if state.needs_icon && !ensure_icon(state) && state.hidden {
+                    state.hidden = false;
+                    TRAY.set(state);
+                    unsafe { ShowWindow(state.window, SW_SHOWMINNOACTIVE) };
+                }
+                unsafe {
+                    PostMessageW(
+                        state.window,
+                        windows_sys::Win32::UI::WindowsAndMessaging::WM_PAINT,
+                        0,
+                        0,
+                    );
+                }
                 return 1;
             }
             WM_ENDSESSION if wparam != 0 => {
+                super::resume::ending();
+                super::resume::record("session ending");
                 if !state.ending_session {
                     let (done, finished) = mpsc::channel();
                     send(Job::Stop {

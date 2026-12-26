@@ -136,6 +136,7 @@ impl Link {
 
 pub(in crate::hardware) struct Stream {
     s: Session,
+    dock_endpoint: Option<(HidEndpoint, Option<Serial>)>,
     link: Link,
     previous: Vec<Vec<u8>>,
     return_dock_to_normal: bool,
@@ -162,8 +163,19 @@ impl Stream {
             .iter()
             .map(|&led| s.led_read(led, true).map(|r| restore_args(led, &r)))
             .collect::<Result<_, _>>()?;
+        let dock_endpoint = if s.dock {
+            Some((
+                endpoint(&group.endpoints)
+                    .ok_or("Missing dock interface")?
+                    .clone(),
+                s.hid.usb_serial(),
+            ))
+        } else {
+            None
+        };
         let mut stream = Self {
             s,
+            dock_endpoint,
             link,
             previous,
             return_dock_to_normal: false,
@@ -173,20 +185,42 @@ impl Stream {
         // Only the dock's own LEDs require driver mode. Address the dock
         // locally (0xff). Never set device mode on the paired mouse (0x1f).
         if stream.s.dock {
-            match stream.s.send(0, 0x84, &[0; 2])?[8..10] {
-                [3, 0] => {}
-                [0, 0] => {
-                    // Arm cleanup before the write in case its ACK is lost.
-                    stream.return_dock_to_normal = true;
-                    stream.s.send(0, 4, &[3, 0])?;
-                    if stream.s.send(0, 0x84, &[0; 2])?[8..10] != [3, 0] {
-                        return Err("The dock didn't enable software lighting.".into());
-                    }
-                }
-                _ => return Err("Unrecognized dock mode. No changes made.".into()),
-            }
+            stream.enable_dock_mode()?;
         }
         Ok(stream)
+    }
+
+    fn enable_dock_mode(&mut self) -> Result<(), String> {
+        match self.s.send(0, 0x84, &[0; 2])?[8..10] {
+            [3, 0] => {}
+            [0, 0] => {
+                // Arm cleanup before the write in case its ACK is lost.
+                self.return_dock_to_normal = true;
+                self.s.send(0, 4, &[3, 0])?;
+                if self.s.send(0, 0x84, &[0; 2])?[8..10] != [3, 0] {
+                    return Err("The dock didn't enable software lighting.".into());
+                }
+            }
+            _ => return Err("Unrecognized dock mode. No changes made.".into()),
+        }
+        Ok(())
+    }
+
+    pub(in crate::hardware) fn reopen_dock(&mut self) -> Result<(), String> {
+        let (ep, original) = self
+            .dock_endpoint
+            .as_ref()
+            .ok_or("Not a dock lighting stream")?;
+        let handle = HidHandle::open(ep)?;
+        if original.is_some() && handle.usb_serial() != *original {
+            return Err("Dock identity changed".into());
+        }
+        self.s.hid = handle;
+        self.enable_dock_mode()?;
+        // The first frame must select the custom effect again, even when
+        // firmware retained driver mode. Keep the original exit settings.
+        self.sent = false;
+        Ok(())
     }
 
     fn can_restore(&self) -> bool {
@@ -270,6 +304,30 @@ impl Drop for Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "Read-only comparison of accessory lighting before and after Windows sleep"]
+    fn accessory_resume_readings() {
+        for d in crate::hardware::discover()
+            .unwrap()
+            .into_iter()
+            .filter(|d| d.kind == Kind::Dock)
+        {
+            if d.pid == DOCK {
+                let s = Session::open(&d, &attached_device(&d).unwrap().endpoints).unwrap();
+                let mode = s.send(0, 0x84, &[0; 2]).map(|r| [r[8], r[9]]);
+                eprintln!("Dock mode {mode:?}");
+            }
+            let r = crate::hardware::read(&d);
+            eprintln!(
+                "Accessory {:04x}: {:?}, wave delay {:?}, brightness {:?}",
+                d.pid,
+                r.light.map(|l| l.0),
+                r.wave_delay,
+                r.brightness
+            );
+        }
+    }
 
     #[test]
     #[ignore = "Read-only identity check on an awake docked Basilisk"]

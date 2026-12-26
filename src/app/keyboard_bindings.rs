@@ -4,6 +4,13 @@ use crate::app::assignment::Category;
 pub(in crate::app) fn binding_summary(binding: &Assignment) -> String {
     match binding {
         Assignment::Key(key) => key_name(*key),
+        Assignment::Turbo(t) => {
+            let name = binding_summary(&t.output.binding());
+            match t.count {
+                Some(n) => format!("{name} · Turbo ×{n}"),
+                None => format!("{name} · Turbo"),
+            }
+        }
         Assignment::Mouse(action) => match action {
             MouseAction::Left => "Left click",
             MouseAction::Right => "Right click",

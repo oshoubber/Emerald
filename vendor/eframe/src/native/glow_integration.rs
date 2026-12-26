@@ -102,6 +102,9 @@ struct GlutinWindowContext {
 }
 
 struct Viewport {
+    deferred_resize: bool,
+    swap_failures: u8,
+    retry_at: Option<Instant>,
     ids: ViewportIdPair,
     class: ViewportClass,
     builder: ViewportBuilder,
@@ -513,6 +516,31 @@ impl GlowWinitRunning<'_> {
 
         profiling::finish_frame!();
 
+        if let Some(deadline) = self.app.defer_gl_until() {
+            return Ok(EventResult::RepaintAt(window_id, deadline));
+        }
+        {
+            let mut glutin = self.glutin.borrow_mut();
+            if let Some(viewport) = glutin.viewports.get_mut(&viewport_id) {
+                // Input and service updates can request a redraw sooner than
+                // the retry timer. They must not consume all retries at once.
+                if let Some(at) = viewport.retry_at {
+                    if Instant::now() < at {
+                        return Ok(EventResult::RepaintAt(window_id, at));
+                    }
+                    viewport.retry_at = None;
+                }
+                if std::mem::take(&mut viewport.deferred_resize) {
+                    if let Some(window) = &viewport.window {
+                        let size = window.inner_size();
+                        if size.width > 0 && size.height > 0 {
+                            glutin.resize(viewport_id, size);
+                        }
+                    }
+                }
+            }
+        }
+
         let mut frame_timer = crate::stopwatch::Stopwatch::new();
         frame_timer.start();
 
@@ -736,7 +764,23 @@ impl GlowWinitRunning<'_> {
                     }
                 }
             }
-            gl_surface.swap_buffers(context)?;
+            // Windows can briefly lose its presentation surface at wake. Retry
+            // on the event timer, never in a tight loop or by replaying input.
+            if let Err(error) = gl_surface.swap_buffers(context) {
+                if !cfg!(target_os = "windows") || viewport.swap_failures >= 3 {
+                    return Err(error.into());
+                }
+                let delay = std::time::Duration::from_millis(150 << viewport.swap_failures);
+                viewport.swap_failures += 1;
+                if integration.should_close() {
+                    return Ok(EventResult::Exit);
+                }
+                let retry_at = Instant::now() + delay;
+                viewport.retry_at = Some(retry_at);
+                glutin.handle_viewport_output(event_loop, &integration.egui_ctx, &viewport_output);
+                return Ok(EventResult::RepaintAt(window_id, retry_at));
+            }
+            viewport.swap_failures = 0;
             frame_timer.resume();
         }
 
@@ -803,7 +847,15 @@ impl GlowWinitRunning<'_> {
                 if 0 < physical_size.width && 0 < physical_size.height {
                     if let Some(viewport_id) = viewport_id {
                         repaint_asap = true;
-                        glutin.resize(viewport_id, *physical_size);
+                        let retry_pending = glutin.viewports.get(&viewport_id)
+                            .is_some_and(|v| v.retry_at.is_some());
+                        if retry_pending || self.app.defer_gl_until().is_some() {
+                            if let Some(viewport) = glutin.viewports.get_mut(&viewport_id) {
+                                viewport.deferred_resize = true;
+                            }
+                        } else {
+                            glutin.resize(viewport_id, *physical_size);
+                        }
                     }
                 }
             }
@@ -1061,6 +1113,9 @@ impl GlutinWindowContext {
         viewports.insert(
             ViewportId::ROOT,
             Viewport {
+                deferred_resize: false,
+                swap_failures: 0,
+                retry_at: None,
                 ids: ViewportIdPair::ROOT,
                 class: ViewportClass::Root,
                 builder: viewport_builder,
@@ -1376,6 +1431,9 @@ fn initialize_or_update_viewport(
             // New viewport:
             log::debug!("Creating new viewport {:?} ({:?})", ids.this, builder.title);
             entry.insert(Viewport {
+                deferred_resize: false,
+                swap_failures: 0,
+                retry_at: None,
                 ids,
                 class,
                 builder,

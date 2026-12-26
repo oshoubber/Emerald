@@ -1,3 +1,4 @@
+use crate::windows::resume;
 use crate::{
     hardware::patterns::{Animator, Frame},
     model::{Change, Effect, Scene},
@@ -42,6 +43,7 @@ fn keyboard_link_error(error: &str) -> bool {
 }
 
 pub struct Clock {
+    accessory: bool,
     pub(super) keyboard: bool,
     pub(super) onboard: bool,
     frames: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -60,34 +62,98 @@ enum Command {
     PowerBlank(bool, mpsc::Sender<Result<(), String>>),
 }
 
+// These two devices can lose their volatile effect without a disconnect.
+// A surviving worker or successful row write alone doesn't prove it is lit.
+struct AccessoryWake {
+    epoch: usize,
+    due: Option<Instant>,
+    failures: u8,
+}
+
+impl AccessoryWake {
+    fn new() -> Self {
+        Self {
+            epoch: resume::power_epoch(),
+            due: None,
+            failures: 0,
+        }
+    }
+
+    fn poll(&mut self) {
+        let epoch = resume::power_epoch();
+        if self.epoch != epoch {
+            self.epoch = epoch;
+            self.due = resume::usb_ready();
+            self.failures = 0;
+        }
+    }
+
+    fn delay(&self, now: Instant) -> Option<Duration> {
+        self.due
+            .filter(|at| *at > now)
+            .map(|at| (at - now).min(Duration::from_millis(500)))
+    }
+
+    fn finish(&mut self, success: bool, now: Instant) -> bool {
+        if success {
+            self.due = None;
+            self.failures = 0;
+            return false;
+        }
+        if self.failures >= 5 {
+            return false;
+        }
+        self.due = Some(now + Duration::from_millis(500 << self.failures.min(2)));
+        self.failures += 1;
+        true
+    }
+}
+
 // Hold the original handle for restoration and respond to display/idle
 // changes. A timer tick here checks for Synapse but never sends a frame.
 fn hold_onboard_wave(
     rx: &mpsc::Receiver<Command>,
     speed: u8,
-    mut set: impl FnMut(Option<u8>) -> Result<(), String>,
+    mut wake: Option<AccessoryWake>,
+    mut set: impl FnMut(Option<u8>, bool) -> Result<(), String>,
     conflict: impl Fn() -> bool,
-) -> bool {
+) -> Result<(), String> {
     let mut blank = false;
     loop {
-        let msg = rx.recv_timeout(Duration::from_secs(2));
+        let delay = wake
+            .as_ref()
+            .and_then(|w| w.delay(Instant::now()))
+            .unwrap_or(Duration::from_secs(2));
+        let msg = rx.recv_timeout(delay);
         if conflict() {
-            return true;
+            return Err("Synapse or Chroma started.".into());
+        }
+        if let Some(w) = &mut wake {
+            w.poll();
         }
         match msg {
             Ok(Command::PowerBlank(wanted, done)) => {
-                let result = if wanted == blank {
+                let result = if wanted == blank || wake.as_ref().is_some_and(|w| w.due.is_some()) {
                     Ok(())
                 } else {
-                    set((!wanted).then_some(speed))
+                    set((!wanted).then_some(speed), false)
                 };
                 if result.is_ok() {
                     blank = wanted;
                 }
                 let _ = done.send(result);
             }
-            Ok(Command::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return false,
+            Ok(Command::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if let Some(w) = &mut wake
+            && w.due.is_some_and(|at| at <= Instant::now())
+        {
+            let result = set((!blank).then_some(speed), true);
+            if !w.finish(result.is_ok(), Instant::now()) {
+                result?;
+                resume::record("onboard accessory lighting restored");
+            }
         }
     }
 }
@@ -149,6 +215,11 @@ fn wait(
 }
 
 impl Clock {
+    pub fn waiting_for_usb(&self) -> bool {
+        self.accessory
+            && resume::usb_ready().is_some_and(|at| Instant::now() < at + Duration::from_secs(10))
+    }
+
     pub fn hz(&self) -> Option<f64> {
         if self.onboard {
             return None;
@@ -217,6 +288,8 @@ impl Clock {
         let since = std::sync::Arc::new(Mutex::new(None));
         let epoch = since.clone();
         let onboard = crate::hardware::wave::onboard_wave(&d, change);
+        let accessory = d.kind == crate::model::Kind::Dock && matches!(d.pid, 0x00a4 | 0x0f08);
+        let mut wake = accessory.then(AccessoryWake::new);
         let keyboard = d.blackwidow() && !onboard;
         let worker = thread::Builder::new()
             .name(if onboard { "Onboard Wave" } else { "Lighting" }.into())
@@ -264,18 +337,22 @@ impl Clock {
                         &format!("Onboard Wave acknowledged at {speed}%"),
                     );
                     let _ = ready.send(Ok(()));
-                    let conflict = hold_onboard_wave(
+                    let held = hold_onboard_wave(
                         &rx,
                         speed,
-                        |rate| stream.set_onboard_wave(rate),
+                        wake,
+                        |rate, reopen| {
+                            if reopen {
+                                stream.reopen()?;
+                            }
+                            stream.set_onboard_wave(rate)
+                        },
                         synapse_active,
                     );
-                    if conflict {
+                    if let Err(error) = held {
                         stream.yield_to_synapse();
-                        let _ = events.send(Event::WaveStopped(
-                            d.key,
-                            "Synapse or Chroma started.".into(),
-                        ));
+                        resume::record("onboard lighting stopped");
+                        let _ = events.send(Event::WaveStopped(d.key, error));
                         ctx.request_repaint();
                     }
                     return;
@@ -286,6 +363,16 @@ impl Clock {
                 let mut report =
                     (effect == Effect::Wave && crate::wave_launch::reporting()).then(Instant::now);
                 loop {
+                    if !first && let Some(w) = &mut wake {
+                        w.poll();
+                        if let Some(delay) = w.delay(Instant::now()) {
+                            if !wait(&rx, delay, &mut stream, &mut animator, &epoch) {
+                                return;
+                            }
+                            continue;
+                        }
+                    }
+                    let resuming = !first && wake.as_ref().is_some_and(|w| w.due.is_some());
                     let tick = start.elapsed().as_millis() as u64 / FRAME_MS;
                     let frame = if synapse_active() {
                         stream.yield_to_synapse();
@@ -293,8 +380,8 @@ impl Clock {
                     } else {
                         // Avoid capturing any inputs on reconnect retries. The
                         // normal draw still checks the slot right before writing.
-                        let ready = if reconnects > 0 {
-                            stream.reopen_keyboard().map(|()| true)
+                        let ready = if reconnects > 0 || resuming {
+                            stream.reopen().map(|()| true)
                         } else if waiting {
                             stream.ready()
                         } else {
@@ -331,6 +418,20 @@ impl Clock {
                         let _ = ready.send(Ok(()));
                         first = false;
                     } else if let Err(e) = frame {
+                        if let Some(w) = &mut wake
+                            && !synapse_active()
+                        {
+                            // Suspend may have interrupted a transfer already in flight.
+                            if w.epoch != resume::power_epoch()
+                                || (resuming && w.finish(false, Instant::now()))
+                            {
+                                continue;
+                            }
+                            if resuming {
+                                resume::record("accessory lighting recovery failed");
+                                stream.yield_to_synapse();
+                            }
+                        }
                         if keyboard
                             && reconnects < 12
                             && !synapse_active()
@@ -395,6 +496,10 @@ impl Clock {
                             events.send(Event::MouseLink(d.key.clone(), super::MouseLink::Resumed));
                         ctx.request_repaint();
                     }
+                    if resuming && let Some(w) = &mut wake {
+                        w.finish(true, Instant::now());
+                        resume::record("accessory lighting frames restored");
+                    }
                     reconnects = 0;
                     if epoch.lock().unwrap().is_none() {
                         count.store(0, std::sync::atomic::Ordering::Relaxed);
@@ -427,6 +532,7 @@ impl Clock {
             })
             .map_err(|e| e.to_string())?;
         let clock = Self {
+            accessory,
             keyboard,
             onboard,
             commands,
@@ -452,6 +558,50 @@ impl Drop for Clock {
 }
 
 #[test]
+fn accessory_retries_are_bounded_and_reset_after_a_good_frame() {
+    let now = Instant::now();
+    let mut wake = AccessoryWake::new();
+    assert!(wake.due.is_none());
+    wake.due = Some(now);
+    for ms in [500, 1000, 2000, 2000, 2000] {
+        assert!(wake.finish(false, now));
+        assert_eq!(wake.due, Some(now + Duration::from_millis(ms)));
+        assert_eq!(wake.delay(now), Some(Duration::from_millis(500)));
+    }
+    assert!(!wake.finish(false, now));
+    assert!(!wake.finish(true, now));
+    assert!(wake.due.is_none());
+    assert_eq!(wake.failures, 0);
+}
+
+#[test]
+fn onboard_resume_reselects_the_effect_once_and_respects_display_off() {
+    for blank in [false, true] {
+        let (tx, rx) = mpsc::channel();
+        let (done, _) = mpsc::channel();
+        for _ in 0..3 {
+            tx.send(Command::PowerBlank(blank, done.clone())).unwrap();
+        }
+        tx.send(Command::Stop).unwrap();
+        let mut wake = AccessoryWake::new();
+        wake.due = Some(Instant::now());
+        let mut writes = Vec::new();
+        hold_onboard_wave(
+            &rx,
+            75,
+            Some(wake),
+            |speed, reopen| {
+                writes.push((speed, reopen));
+                Ok(())
+            },
+            || false,
+        )
+        .unwrap();
+        assert_eq!(writes, [((!blank).then_some(75), true)]);
+    }
+}
+
+#[test]
 fn onboard_wave_only_writes_on_power_transitions() {
     let (tx, rx) = mpsc::channel();
     let (done, replies) = mpsc::channel();
@@ -460,15 +610,18 @@ fn onboard_wave_only_writes_on_power_transitions() {
     }
     tx.send(Command::Stop).unwrap();
     let mut writes = vec![];
-    assert!(!hold_onboard_wave(
+    hold_onboard_wave(
         &rx,
         75,
-        |rate| {
+        None,
+        |rate, reopen| {
+            assert!(!reopen);
             writes.push(rate);
             Ok(())
         },
-        || false
-    ));
+        || false,
+    )
+    .unwrap();
     assert_eq!(writes, [None, Some(75)]);
     assert_eq!(replies.try_iter().collect::<Vec<_>>(), vec![Ok(()); 5]);
 }
